@@ -25,7 +25,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Upload the contents of this project folder to the root of your GitHub repository, including .github/workflows/build.yml and gradle/wrapper/gradle-wrapper.jar. In GitHub, open Actions, select Build Android APK and click Run workflow. Pushes to main or master and pull requests also trigger the build.
 
-On a successful run, download the SettingsCanvas-Vector-debug artifact and extract app-debug.apk. No signing secrets are needed for this debug build. The hosted runner installs JDK 17 and SDK 35 before compiling. This workflow has been prepared but has not yet been run in a GitHub repository. Hosted runners create a debug keystore for the build; APKs from separate runs can have different signing certificates. Keep a stable keystore if you need to install successive APKs as updates without uninstalling.
+On a successful run, download the SettingsCanvas-Vector-debug artifact and extract app-debug.apk. No signing secrets are needed for this debug build. The hosted runner installs JDK 17 and SDK 35 before compiling. The workflow completed successfully on 2026-12-10. The validated build is https://github.com/AxisWorker/axisworker-settings-canvas/actions/runs/48664755427. Hosted runners create a debug keystore for the build; APKs from separate runs can have different signing certificates. Keep a stable keystore if you need to install successive APKs as updates without uninstalling.
 
 ## Enable in Vector
 
@@ -45,7 +45,7 @@ View discovery continues through layout changes, including late fragment creatio
 
 ## Validation and limits
 
-All project XML files were parsed, entry points and dependency coordinates were checked, the wrapper JAR was inspected, and the Unix launcher passed sh -n. assembleDebug was attempted, but the execution environment could not resolve services.gradle.org and has no Android SDK installed. No successful APK compilation or on-device test is claimed. Use the build command above on a machine with the prerequisites.
+All project XML files were parsed, entry points and dependency coordinates were checked, the wrapper JAR was inspected, and the Unix launcher passed sh -n. The initial local build was blocked by missing SDK tools and DNS restrictions. The complete project was subsequently compiled successfully with ./gradlew assembleDebug on GitHub Actions using JDK 17 and SDK 35. Run 48664755427 produced the SettingsCanvas-Vector-debug APK artifact. No on-device runtime test is claimed.
 
 The source was checked against the lineage-22.2 SettingsHomepageActivity and settings_homepage_container layout. OEM Settings replacements and future homepage variants may need additional IDs. Tablet layouts are best-effort. A missing header container disables injection instead of replacing the screen hierarchy. Android SELinux policy varies by ROM: if provider access is denied by the device policy, inspect Vector and logcat output; this project does not change SELinux policy. It shares data within the same Android user profile.
 
