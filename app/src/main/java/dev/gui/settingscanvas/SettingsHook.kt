@@ -3,17 +3,15 @@ package dev.gui.settingscanvas
 import android.app.Activity
 import android.database.ContentObserver
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.widget.FrameLayout
+import android.view.WindowInsetsController
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -35,181 +33,276 @@ class SettingsHook : IXposedHookLoadPackage {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     runCatching {
                         val activity = param.thisObject as Activity
-                        if (!activity.isFinishing && sessions[activity] == null) {
-                            sessions[activity] = Session(activity).also { it.start() }
-                        }
+                        if (!activity.isFinishing && sessions[activity] == null) sessions[activity] = Session(activity).also { it.start() }
                     }.onFailure { XposedBridge.log(it) }
                 }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching { sessions.remove(param.thisObject as Activity)?.close() } }
             })
+            XposedBridge.hookAllMethods(Activity::class.java, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) { runCatching { sessions[param.thisObject as Activity]?.reload() } }
+            })
+        }.onFailure { XposedBridge.log(it) }
+        runCatching {
+            val adapter = XposedHelpers.findClass("androidx.preference.PreferenceGroupAdapter", param.classLoader)
+            XposedBridge.hookAllMethods(adapter, "onBindViewHolder", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val row = XposedHelpers.getObjectField(param.args[0], "itemView") as View
+                        sessions.values.toList().forEach { it.beforeBind(row) }
+                    }
+                }
+                override fun afterHookedMethod(param: MethodHookParam) { sessions.values.toList().forEach { it.scheduleRows() } }
+            })
         }.onFailure { XposedBridge.log(it) }
     }
-
     private class Session(private val activity: Activity) {
         private val main = Handler(Looper.getMainLooper())
         private val io = Executors.newSingleThreadExecutor()
         private val root get() = activity.window.decorView
         private var closed = false
-        private var generation = 0
+        private var revision = 0
+        private var loadGeneration = 0
         private var config = Bundle()
-        private var header: FrameLayout? = null
-        private var image: ImageView? = null
-        private var overlay: View? = null
-        private var bitmap: Bitmap? = null
+        private var loaded = false
+        private var header: HomeHeader? = null
+        private var banner: Bitmap? = null
+        private var avatar: Bitmap? = null
+        private var imageKey = ""
+        private val styler = RowStyler()
         private val visibility = WeakHashMap<View, Int>()
-        private val titles = WeakHashMap<TextView, CharSequence>()
-        private val toolbarTitles = WeakHashMap<View, CharSequence>()
         private val backgrounds = WeakHashMap<View, Drawable?>()
-        private val clips = WeakHashMap<View, Boolean>()
-        private val refresh = Runnable { load() }
+        private val paddings = WeakHashMap<View, IntArray>()
+        private val titles = WeakHashMap<TextView, CharSequence>()
+        private val orders = WeakHashMap<Any, Int>()
+        private var orderedRevision = -1
+        private var scrollBehavior: Any? = null
+        private var behaviorSaved = false
+        private val originalBars = activity.window.insetsController?.systemBarsAppearance ?: 0
+        private var originalScrollBar: Boolean? = null
+        private val reloadTask = Runnable { load() }
+        private val rowsTask = Runnable { runCatching { applyRows() }.onFailure { XposedBridge.log(it) } }
         private val observer = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean) { main.removeCallbacks(refresh); main.postDelayed(refresh, 180) }
+            override fun onChange(selfChange: Boolean) { main.removeCallbacks(reloadTask); main.postDelayed(reloadTask, 180) }
         }
-        private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener { runCatching { ensureHeader(); applyVisuals() } }
-        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { runCatching { applyVisuals() } }
+        private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            if (loaded) runCatching { applyLayout(); applyRows(); requestImages() }
+        }
+        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { scheduleRows() }
         fun start() {
             runCatching { activity.contentResolver.registerContentObserver(Config.URI, true, observer) }.onFailure { XposedBridge.log(it) }
             root.viewTreeObserver.addOnGlobalLayoutListener(layout)
             root.viewTreeObserver.addOnScrollChangedListener(scroll)
             load()
         }
+        fun reload() { if (!closed) { main.removeCallbacks(reloadTask); main.post(reloadTask) } }
         private fun load() {
             if (closed) return
-            val ticket = ++generation
+            val ticket = ++loadGeneration
             io.execute {
-                val result = runCatching {
-                    val prefs = activity.contentResolver.call(Config.URI, "snapshot", null, null) ?: Bundle()
-                    val picture = if (prefs.getBoolean("enabled")) runCatching {
-                        activity.contentResolver.openInputStream(Config.IMAGE)?.use { BitmapFactory.decodeStream(it) }
-                    }.getOrNull() else null
-                    prefs to picture
-                }
+                val result = runCatching { activity.contentResolver.call(Config.URI, "snapshot", null, null) ?: Bundle() }
                 main.post {
-                    if (closed || ticket != generation) { result.getOrNull()?.second?.recycle(); return@post }
-                    result.onSuccess { (prefs, picture) ->
-                        config = prefs
+                    if (closed || ticket != loadGeneration) return@post
+                    result.onSuccess { b ->
+                        styler.clear()
+                        config = b
+                        loaded = true
+                        revision++
                         runCatching {
-                            val old = bitmap
-                            bitmap = picture
-                            ensureHeader()
-                            image?.setImageBitmap(picture)
-                            if (old !== picture) old?.recycle()
-                            applyVisuals()
+                            if (!b.flag("master")) restore()
+                            else { applyLayout(); rebuildHeader(); applyRows(); requestImages() }
                         }.onFailure { XposedBridge.log(it) }
                     }.onFailure { XposedBridge.log(it) }
                 }
             }
         }
-        private fun dp(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
         private fun find(name: String): View? {
             val id = activity.resources.getIdentifier(name, "id", "com.android.settings")
             return if (id == 0) null else root.findViewById(id)
         }
-        private fun walk(view: View, action: (View) -> Unit) {
-            action(view)
-            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i), action)
+        private fun hide(view: View?, hidden: Boolean) {
+            view ?: return
+            if (hidden) {
+                if (!visibility.containsKey(view)) visibility[view] = view.visibility
+                if (view.visibility != View.GONE) view.visibility = View.GONE
+            } else visibility.remove(view)?.let { view.visibility = it }
         }
-        private fun ensureHeader() {
-            if (header != null || !config.getBoolean("enabled") || bitmap == null) return
-            var parent = find("app_bar_container") as? LinearLayout
-            if (parent == null) walk(root) { if (parent == null && it.javaClass.name.endsWith(".AppBarLayout")) parent = it as? LinearLayout }
-            if (parent == null) parent = find("homepage_container") as? LinearLayout
-            val host = parent ?: return
-            val frame = FrameLayout(activity).apply {
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                clipToOutline = true
-            }
-            image = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-            overlay = View(activity).apply { setBackgroundColor(Color.BLACK); isClickable = false }
-            frame.addView(image, FrameLayout.LayoutParams(-1, -1))
-            frame.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-            host.addView(frame, 0, LinearLayout.LayoutParams(-1, dp(180)))
-            header = frame
-            frame.setOnApplyWindowInsetsListener { _, insets -> updateInsets(insets); insets }
-            frame.requestApplyInsets()
+        private fun color(view: View?, color: Int) {
+            view ?: return
+            if (!backgrounds.containsKey(view)) backgrounds[view] = view.background
+            if ((view.background as? android.graphics.drawable.ColorDrawable)?.color != color) view.setBackgroundColor(color)
         }
-        private fun updateInsets(insets: WindowInsets?) {
-            val frame = header ?: return
-            val top = insets?.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())?.top ?: 0
-            val location = IntArray(2)
-            (frame.parent as? View)?.getLocationOnScreen(location)
-            val safe = maxOf(0, top - location[1])
-            val lp = frame.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-            val margin = dp(config.getInt("margin", 16).coerceIn(0, 24))
-            val height = dp(config.getInt("height", 180).coerceIn(100, 300))
-            if (lp.topMargin != safe || lp.marginStart != margin || lp.marginEnd != margin || lp.height != height) {
-                lp.topMargin = safe; lp.marginStart = margin; lp.marginEnd = margin; lp.height = height
-                frame.layoutParams = lp
+        private fun padding(view: View, left: Int, top: Int, right: Int, bottom: Int) {
+            if (!paddings.containsKey(view)) paddings[view] = intArrayOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
+            if (view.paddingLeft != left || view.paddingTop != top || view.paddingRight != right || view.paddingBottom != bottom) view.setPadding(left, top, right, bottom)
+        }
+        private fun ensureHeader(): Boolean {
+            if (header != null) return true
+            val host = find("homepage_container") as? LinearLayout ?: return false
+            val viewport = find("main_content_scrollable_container") as? ViewGroup ?: return false
+            if (host.parent !== viewport) return false
+            header = HomeHeader(activity).apply {
+                onSearch = { openSearch() }
+                onAvatar = { openAvatar() }
+            }
+            host.addView(header, 0, LinearLayout.LayoutParams(-1, -2))
+            rebuildHeader()
+            return true
+        }
+        private fun rebuildHeader() {
+            val face = (find("account_avatar") as? ImageView)?.drawable
+            header?.bind(config, banner, avatar, face)
+        }
+        private fun applyLayout() {
+            if (closed || !config.flag("master")) return
+            val custom = config.flag("customHomepage") && ensureHeader()
+            header?.let { hide(it, !custom) }
+            val appbar = find("app_bar")
+            hide(appbar, custom)
+            val viewport = find("main_content_scrollable_container")
+            if (viewport != null) {
+                val lp = viewport.layoutParams
+                if (custom && lp != null) runCatching {
+                    if (!behaviorSaved) { scrollBehavior = XposedHelpers.callMethod(lp, "getBehavior"); behaviorSaved = true }
+                    if (XposedHelpers.callMethod(lp, "getBehavior") != null) { XposedHelpers.callMethod(lp, "setBehavior", null); viewport.layoutParams = lp }
+                }
+                else restoreBehavior()
+                if (originalScrollBar == null) originalScrollBar = viewport.isVerticalScrollBarEnabled
+                viewport.isVerticalScrollBarEnabled = if (config.flag("hideScrollBar")) false else originalScrollBar ?: true
+                val host = find("homepage_container")
+                if (host != null && custom) {
+                    val pos = IntArray(2)
+                    viewport.getLocationOnScreen(pos)
+                    val safe = root.rootWindowInsets?.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())?.top ?: 0
+                    val original = paddings[host] ?: intArrayOf(host.paddingLeft, host.paddingTop, host.paddingRight, host.paddingBottom)
+                    padding(host, original[0], original[1] + maxOf(0, safe - pos[1]), original[2], original[3])
+                } else if (host != null) paddings.remove(host)?.let { host.setPadding(it[0], it[1], it[2], it[3]) }
+            }
+            if (!custom) {
+                listOf("search_bar", "homepage_app_bar_footer", "search_action_bar", "search_action_bar_two_pane").forEach { hide(find(it), config.flag("hideSearch")) }
+                listOf("account_avatar", "account_avatar_two_pane_version").forEach { hide(find(it), config.flag("hideAvatar")) }
+                (find("homepage_title") as? TextView)?.let {
+                    if (config.value("title").isNotBlank()) { if (!titles.containsKey(it)) titles[it] = it.text; if (it.text.toString() != config.value("title")) it.text = config.value("title") }
+                    else titles.remove(it)?.let { text -> it.text = text }
+                }
+            } else {
+                listOf("search_bar", "homepage_app_bar_footer", "search_action_bar", "search_action_bar_two_pane", "account_avatar", "account_avatar_two_pane_version").forEach { hide(find(it), false) }
+            }
+            listOf("suggestion_content", "suggestion_container_two_pane", "contextual_cards_content").forEach { hide(find(it), config.flag("hideSuggestions")) }
+            val p = Palette(activity, config)
+            color(find("settings_homepage_container"), p.page)
+            color(find("homepage_container"), p.page)
+            color(find("app_bar_container"), p.page)
+            color(root.findViewById(android.R.id.content), p.page)
+            val light = Color.red(p.page) * 299 + Color.green(p.page) * 587 + Color.blue(p.page) * 114 > 150000
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            activity.window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+        }
+        private fun requestImages() {
+            if (closed || !loaded || !config.flag("master")) return
+            val b = Bundle(config)
+            val width = ((header?.width?.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels) - activity.dp(b.number("margin") * 2)).coerceAtLeast(activity.dp(120))
+            val height = activity.dp(b.number("height"))
+            val key = "${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}:${b.flag("enabled")}:${b.flag("hideAvatar")}"
+            if (imageKey == key) return
+            imageKey = key
+            io.execute {
+                val picture = if (b.flag("enabled")) Images.load(activity, false, width, height, b) else null
+                val face = if (!b.flag("hideAvatar")) Images.load(activity, true, activity.dp(b.number("avatarSize")), activity.dp(b.number("avatarSize")), b) else null
+                main.post {
+                    if (closed || imageKey != key) { picture?.recycle(); face?.recycle(); return@post }
+                    banner = picture; avatar = face
+                    runCatching { rebuildHeader() }.onFailure { XposedBridge.log(it) }
+                }
             }
         }
-        private fun applyVisuals() {
-            if (closed) return
-            val enabled = config.getBoolean("enabled") && bitmap != null
-            header?.let {
-                val wanted = if (enabled) View.VISIBLE else View.GONE
-                if (it.visibility != wanted) it.visibility = wanted
-                val radius = dp(config.getInt("radius", 20).coerceIn(0, 32)).toFloat()
-                val bg = it.background as? GradientDrawable
-                if (bg == null || bg.cornerRadius != radius) it.background = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = radius }
-                overlay?.alpha = config.getInt("dim", 0).coerceIn(0, 80) / 100f
-                updateInsets(root.rootWindowInsets)
-            }
-            fun hide(name: String, shouldHide: Boolean) {
-                find(name)?.let {
-                    if (shouldHide) {
-                        if (!visibility.containsKey(it)) visibility[it] = it.visibility
-                        if (it.visibility != View.GONE) it.visibility = View.GONE
-                    } else visibility.remove(it)?.let { value -> it.visibility = value }
+        private fun openSearch() {
+            runCatching {
+                val search = listOf("search_action_bar", "search_bar", "search_bar_title").mapNotNull { find(it) }.firstOrNull { it.hasOnClickListeners() }
+                if (search == null || !search.performClick()) {
+                    val intent = android.content.Intent("android.settings.APP_SEARCH_SETTINGS").setPackage("com.android.settings")
+                    if (intent.resolveActivity(activity.packageManager) != null) activity.startActivity(intent)
                 }
+            }.onFailure { XposedBridge.log(it) }
+        }
+        private fun openAvatar() {
+            runCatching {
+                val native = find("account_avatar")
+                if (native == null || !native.hasOnClickListeners() || !native.performClick()) activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_SYNC_SETTINGS))
+            }.onFailure { XposedBridge.log(it) }
+        }
+        private fun adapter(list: ViewGroup): Any? = runCatching { XposedHelpers.callMethod(list, "getAdapter") }.getOrNull()
+        private fun key(adapter: Any, position: Int): String = if (position < 0) "" else runCatching {
+            val preference = XposedHelpers.callMethod(adapter, "getItem", position) ?: return@runCatching ""
+            XposedHelpers.callMethod(preference, "getKey")?.toString().orEmpty()
+        }.getOrDefault("")
+        private fun reorder(adapter: Any, count: Int) {
+            if (orderedRevision == revision) return
+            orderedRevision = revision
+            val desired = listOf("network", "connected_devices", "communal", "display", "wallpaper", "apps", "notifications", "sound", "priority_modes", "battery", "storage", "security", "safety_center", "privacy", "location", "emergency", "accessibility", "accounts", "system", "about_device", "support")
+            val preferences = (0 until count).mapNotNull { runCatching { XposedHelpers.callMethod(adapter, "getItem", it) }.getOrNull() }
+            preferences.forEach { pref -> runCatching {
+                if (!orders.containsKey(pref)) orders[pref] = XposedHelpers.callMethod(pref, "getOrder") as Int
+                val name = XposedHelpers.callMethod(pref, "getKey")?.toString().orEmpty().removePrefix("top_level_")
+                val index = desired.indexOf(name)
+                val order = if (config.flag("referenceOrder") && index >= 0) -1000 + index * 10 else orders[pref] ?: 0
+                if (XposedHelpers.callMethod(pref, "getOrder") != order) XposedHelpers.callMethod(pref, "setOrder", order)
+            } }
+        }
+        private fun applyRows() {
+            if (closed || !loaded || !config.flag("master")) return
+            val list = find("recycler_view") as? ViewGroup ?: return
+            val adapter = adapter(list) ?: return
+            val count = runCatching { XposedHelpers.callMethod(adapter, "getItemCount") as Int }.getOrDefault(0)
+            reorder(adapter, count)
+            val margin = activity.dp(config.number("cardMargin"))
+            val saved = paddings[list] ?: intArrayOf(list.paddingLeft, list.paddingTop, list.paddingRight, list.paddingBottom)
+            padding(list, margin, saved[1], margin, saved[3])
+            list.isVerticalScrollBarEnabled = !config.flag("hideScrollBar")
+            for (i in 0 until list.childCount) {
+                val row = list.getChildAt(i)
+                val pos = runCatching { XposedHelpers.callMethod(list, "getChildAdapterPosition", row) as Int }.getOrDefault(-1)
+                if (pos < 0 || pos >= count) continue
+                val name = key(adapter, pos)
+                val group = RowStyler.group(name)
+                val first = !config.flag("groupCards") || pos == 0 || RowStyler.group(key(adapter, pos - 1)) != group
+                val last = !config.flag("groupCards") || pos == count - 1 || RowStyler.group(key(adapter, pos + 1)) != group
+                styler.apply(row, name, first, last, config, revision)
             }
-            listOf("search_bar", "homepage_app_bar_footer", "search_action_bar", "search_action_bar_two_pane").forEach { hide(it, config.getBoolean("hideSearch")) }
-            listOf("account_avatar", "account_avatar_two_pane_version").forEach { hide(it, config.getBoolean("hideAvatar")) }
-            val title = config.getString("title", "").orEmpty()
-            listOf("homepage_title", "search_bar_title").forEach { name ->
-                (find(name) as? TextView)?.let {
-                    if (title.isNotBlank()) { if (!titles.containsKey(it)) titles[it] = it.text; if (it.text.toString() != title) it.text = title }
-                    else titles.remove(it)?.let { original -> it.text = original }
-                }
-            }
-            walk(root) { view ->
-                if (view.javaClass.name.endsWith("CollapsingToolbarLayout")) runCatching {
-                    if (title.isNotBlank()) {
-                        if (!toolbarTitles.containsKey(view)) toolbarTitles[view] = XposedHelpers.callMethod(view, "getTitle") as? CharSequence ?: ""
-                        if (XposedHelpers.callMethod(view, "getTitle")?.toString() != title) XposedHelpers.callMethod(view, "setTitle", title)
-                    } else toolbarTitles.remove(view)?.let { XposedHelpers.callMethod(view, "setTitle", it) }
-                }
-            }
-            val list = find("recycler_view") as? ViewGroup
-            if (config.getBoolean("cards") && list != null) {
-                val value = android.util.TypedValue()
-                activity.theme.resolveAttribute(android.R.attr.colorBackground, value, true)
-                val color = if (value.resourceId != 0) activity.getColor(value.resourceId) else value.data
-                for (i in 0 until list.childCount) {
-                    val row = list.getChildAt(i)
-                    if (!backgrounds.containsKey(row)) {
-                        backgrounds[row] = row.background
-                        clips[row] = row.clipToOutline
-                        row.background = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat(); setStroke(dp(1), 0x33808080) }
-                        row.clipToOutline = true
-                    }
-                }
-            } else if (!config.getBoolean("cards")) {
-                backgrounds.forEach { (view, bg) -> view.background = bg; view.clipToOutline = clips[view] ?: false }
-                backgrounds.clear(); clips.clear()
-            }
+        }
+        fun beforeBind(row: View) { styler.restoreRow(row) }
+        fun scheduleRows() { if (!closed) { main.removeCallbacks(rowsTask); main.post(rowsTask) } }
+        private fun restoreBehavior() {
+            if (!behaviorSaved) return
+            find("main_content_scrollable_container")?.let { view -> runCatching {
+                val lp = view.layoutParams
+                XposedHelpers.callMethod(lp, "setBehavior", scrollBehavior)
+                view.layoutParams = lp
+            } }
+            scrollBehavior = null; behaviorSaved = false
+        }
+        private fun restore() {
+            styler.clear()
+            restoreBehavior()
+            header?.clearImages()
+            (header?.parent as? ViewGroup)?.removeView(header)
+            header = null
+            visibility.forEach { (view, value) -> view.visibility = value }; visibility.clear()
+            backgrounds.forEach { (view, value) -> view.background = value }; backgrounds.clear()
+            paddings.forEach { (view, p) -> view.setPadding(p[0], p[1], p[2], p[3]) }; paddings.clear()
+            titles.forEach { (view, text) -> view.text = text }; titles.clear()
+            orders.forEach { (pref, order) -> runCatching { XposedHelpers.callMethod(pref, "setOrder", order) } }; orders.clear()
+            originalScrollBar?.let { find("main_content_scrollable_container")?.isVerticalScrollBarEnabled = it }
+            activity.window.insetsController?.setSystemBarsAppearance(originalBars, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+            orderedRevision = -1
         }
         fun close() {
             closed = true
-            main.removeCallbacks(refresh)
+            main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask)
             runCatching { activity.contentResolver.unregisterContentObserver(observer) }
-            if (root.viewTreeObserver.isAlive) {
-                root.viewTreeObserver.removeOnGlobalLayoutListener(layout)
-                root.viewTreeObserver.removeOnScrollChangedListener(scroll)
-            }
-            image?.setImageDrawable(null)
-            bitmap?.recycle(); bitmap = null
+            if (root.viewTreeObserver.isAlive) { root.viewTreeObserver.removeOnGlobalLayoutListener(layout); root.viewTreeObserver.removeOnScrollChangedListener(scroll) }
+            header?.clearImages(); header = null; banner = null; avatar = null
             io.shutdown()
         }
     }

@@ -8,15 +8,58 @@ object Config {
     const val AUTHORITY = "dev.gui.settingscanvas.config"
     val URI: Uri = Uri.parse("content://$AUTHORITY/config")
     val IMAGE: Uri = Uri.parse("content://$AUTHORITY/image")
+    val AVATAR: Uri = Uri.parse("content://$AUTHORITY/avatar")
+    val flags = linkedMapOf(
+        "master" to true, "customHomepage" to true, "enabled" to true,
+        "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
+        "hideSearch" to false, "hideAvatar" to false, "showBannerTitle" to true,
+        "cards" to true, "groupCards" to true, "coloredIcons" to true,
+        "whiteIcons" to true, "hideSummaries" to false, "hideSuggestions" to true,
+        "hideScrollBar" to true, "boldTitles" to false, "bannerShadow" to true,
+        "referenceOrder" to true, "useCustomColors" to true, "followSystem" to true
+    )
+    data class Number(val default: Int, val low: Int, val high: Int)
+    val numbers = linkedMapOf(
+        "height" to Number(88, 60, 300), "radius" to Number(24, 0, 48),
+        "margin" to Number(16, 0, 32), "dim" to Number(10, 0, 80),
+        "bannerBorder" to Number(2, 0, 6), "bannerGap" to Number(18, 0, 48),
+        "focusX" to Number(50, 0, 100), "focusY" to Number(50, 0, 100),
+        "zoom" to Number(100, 100, 200), "imageQuality" to Number(150, 100, 200),
+        "bannerTextSize" to Number(24, 12, 40), "greetingSize" to Number(30, 18, 44),
+        "subtitleSize" to Number(19, 12, 28), "topSpace" to Number(18, 0, 64),
+        "greetingGap" to Number(10, 0, 32), "searchHeight" to Number(60, 44, 80),
+        "avatarSize" to Number(60, 32, 80), "cardRadius" to Number(24, 0, 40),
+        "cardMargin" to Number(16, 0, 32), "rowHeight" to Number(76, 56, 112),
+        "rowGap" to Number(2, 0, 16), "groupGap" to Number(18, 0, 40),
+        "rowPadding" to Number(16, 8, 32), "titleSize" to Number(19, 14, 26),
+        "summarySize" to Number(14, 10, 20), "iconSize" to Number(42, 28, 60),
+        "iconShape" to Number(0, 0, 2), "bannerAlign" to Number(1, 0, 2),
+        "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3)
+    )
+    val strings = linkedMapOf(
+        "name" to "", "title" to "", "subtitle" to "Make it yours.",
+        "bannerTitle" to "", "searchHint" to "Search settings", "preset" to "Reference",
+        "pageColor" to "#000000", "cardColor" to "#171717", "accentColor" to "#377DFF",
+        "titleColor" to "#F0F0FA", "summaryColor" to "#B8BAC4", "bannerTextColor" to "#FFFFFF",
+        "borderColor" to "#DCE2FF", "searchColor" to "#000000", "rowTitles" to "{}"
+    )
     fun prefs(c: Context) = c.getSharedPreferences("config", Context.MODE_PRIVATE)
+    fun initialize(c: Context) {
+        if (prefs(c).getInt("schema", 0) < 2) {
+            val e = prefs(c).edit()
+            flags.forEach { (k, v) -> e.putBoolean(k, v) }
+            numbers.forEach { (k, v) -> e.putInt(k, v.default) }
+            strings.forEach { (k, v) -> if (!prefs(c).contains(k)) e.putString(k, v) }
+            e.putInt("schema", 2).apply()
+        }
+    }
     fun snapshot(c: Context) = Bundle().apply {
         val p = prefs(c)
-        listOf("enabled", "hideSearch", "hideAvatar", "cards").forEach { putBoolean(it, p.getBoolean(it, false)) }
-        putInt("height", p.getInt("height", 180).coerceIn(100, 300))
-        putInt("radius", p.getInt("radius", 20).coerceIn(0, 32))
-        putInt("margin", p.getInt("margin", 16).coerceIn(0, 24))
-        putInt("dim", p.getInt("dim", 0).coerceIn(0, 80))
-        putString("title", p.getString("title", "") ?: "")
+        flags.forEach { (k, v) -> putBoolean(k, p.getBoolean(k, v)) }
+        numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
+        strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
+        putLong("imageVersion", p.getLong("imageVersion", 0))
+        putLong("avatarVersion", p.getLong("avatarVersion", 0))
     }
     fun notify(c: Context) = c.contentResolver.notifyChange(URI, null)
 }
