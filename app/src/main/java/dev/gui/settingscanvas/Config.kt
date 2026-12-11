@@ -11,6 +11,7 @@ object Config {
     val AVATAR: Uri = Uri.parse("content://$AUTHORITY/avatar")
     val WALLPAPER: Uri = Uri.parse("content://$AUTHORITY/wallpaper")
     val FONT: Uri = Uri.parse("content://$AUTHORITY/font")
+    val ICONS = Uri.parse("content://$AUTHORITY/icons")
     val flags = linkedMapOf(
         "master" to true, "adaptiveEffects" to true, "highContrast" to false, "customHomepage" to true, "enabled" to true,
         "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
@@ -47,9 +48,14 @@ object Config {
         "idleSpeed" to Number(45, 10, 100), "idleDelay" to Number(2, 0, 15),
         "iconPalette" to Number(0, 0, 3), "wallpaperDim" to Number(34, 0, 90),
         "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
-        "transitionStyle" to Number(0, 0, 4), "blurIntensity" to Number(65, 0, 100),
+        "transitionStyle" to Number(0, 0, 5), "blurIntensity" to Number(65, 0, 100),
         "springStiffness" to Number(380, 150, 800), "springDamping" to Number(82, 50, 100),
-        "fxScope" to Number(1, 0, 2), "fxAtmosphere" to Number(1, 0, 6),
+        "motionCurve" to Number(0, 0, 3), "entryCurve" to Number(0, 0, 3), "pressCurve" to Number(0, 0, 3), "particleTouch" to Number(0, 0, 2),
+        "bannerBrightness" to Number(0, -60, 60), "bannerContrast" to Number(100, 40, 180),
+        "bannerSaturation" to Number(100, 0, 180), "bannerBlur" to Number(0, 0, 12), "bannerSepia" to Number(0, 0, 100),
+        "wallpaperBrightness" to Number(0, -60, 60), "wallpaperContrast" to Number(100, 40, 180),
+        "wallpaperSaturation" to Number(100, 0, 180), "wallpaperBlur" to Number(0, 0, 12), "wallpaperSepia" to Number(0, 0, 100),
+        "fxScope" to Number(1, 0, 2), "fxAtmosphere" to Number(1, 0, 13),
         "fxTitles" to Number(1, 0, 4), "fxCards" to Number(1, 0, 4),
         "fxDensity" to Number(36, 8, 96), "fxSpeed" to Number(35, 5, 100),
         "fxSize" to Number(2, 1, 10), "fxDrift" to Number(9, 0, 36),
@@ -61,6 +67,8 @@ object Config {
         "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
     )
     val strings = linkedMapOf(
+        "itemRules" to "{}", "categoryCards" to "{}", "homepageOrder" to "[]",
+        "motionExclusions" to "", "gestureTransitions" to "{}",
         "name" to "", "title" to "", "subtitle" to "Make it yours.",
         "bannerTitle" to "", "searchHint" to "Search settings", "preset" to "Reference",
         "pageColor" to "#000000", "cardColor" to "#171717", "accentColor" to "#377DFF",
@@ -86,10 +94,12 @@ object Config {
         if (p.getBoolean("recoveryActive", false)) putBoolean("master", false)
         numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
         strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
+        putLong("iconsVersion", p.getLong("iconsVersion", 0))
         putLong("fontVersion", p.getLong("fontVersion", 0))
         putLong("wallpaperVersion", p.getLong("wallpaperVersion", 0))
         putLong("imageVersion", p.getLong("imageVersion", 0))
         putLong("avatarVersion", p.getLong("avatarVersion", 0))
     }
+    fun textLimit(key: String) = if (key == "itemRules") 65_536 else if (key in setOf("rowTitles", "categoryCards", "homepageOrder", "gestureTransitions")) 8192 else 160
     fun notify(c: Context) = c.contentResolver.notifyChange(URI, null)
 }

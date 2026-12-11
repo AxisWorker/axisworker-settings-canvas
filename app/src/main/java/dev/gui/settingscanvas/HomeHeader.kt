@@ -95,6 +95,10 @@ class HomeHeader(c: Context) : LinearLayout(c) {
             val picture = MediaImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; playbackEnabled = b.flag("animateMedia"); respectPowerSaver = b.flag("respectPowerSaver"); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
             if (banner == null) picture.setImageDrawable(Waves(p.accent))
             else picture.setImageDrawable(banner)
+            if (banner != null) {
+                picture.colorFilter = ImageTools.filter(b, "banner")
+                picture.setRenderEffect(ImageTools.blur(context, b, "banner"))
+            }
             bannerImage = picture
             frame.addView(picture, FrameLayout.LayoutParams(-1, -1))
             frame.addView(View(context).apply { setBackgroundColor(Color.BLACK); alpha = b.number("dim") / 100f }, FrameLayout.LayoutParams(-1, -1))

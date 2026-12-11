@@ -14,18 +14,18 @@ import java.lang.ref.WeakReference
 
 internal enum class TransitionStyle(val label: String) {
     NONE("None"), CHATGPT_PROGRESSIVE("Progressive slide"), HYPEROS_DEPTH("HyperOS depth"),
-    VERTICAL_CURTAIN("Vertical curtain"), RADIAL_TOUCH_FOCUS("Radial touch focus")
+    VERTICAL_CURTAIN("Vertical curtain"), RADIAL_TOUCH_FOCUS("Radial touch focus"), TOUCH_ZOOM("Zoom from touch")
 }
 
 internal data class TransitionOptions(
-    val style: TransitionStyle, val radius: Float, val stiffness: Float, val damping: Float, val adaptive: Boolean = true
+    val style: TransitionStyle, val radius: Float, val stiffness: Float, val damping: Float, val adaptive: Boolean = true, val curve: Int = 0, val duration: Long = 260
 ) {
     companion object {
         fun read(config: Bundle) = TransitionOptions(
             TransitionStyle.entries.getOrElse(config.number("transitionStyle")) { TransitionStyle.NONE },
             config.number("blurIntensity") * 0.45f,
             config.number("springStiffness").toFloat(),
-            config.number("springDamping") / 100f, config.flag("adaptiveEffects")
+            config.number("springDamping") / 100f, config.flag("adaptiveEffects"), config.number("motionCurve"), config.number("motionDuration").toLong()
         )
     }
 }
@@ -48,6 +48,9 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
     private var effectSet = false
     private var outlineSet = false
     private var animation: SpringAnimation? = null
+    private var timeline: android.animation.ValueAnimator? = null
+    private val originalPivotX = view.pivotX
+    private val originalPivotY = view.pivotY
     private val scrim = ColorDrawable(Color.TRANSPARENT)
     private var scrimAdded = false
     private val outline = object : ViewOutlineProvider() {
@@ -76,9 +79,16 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
                 view.translationX = originalX + travel * (touch.x - 0.5f) * width * 0.12f
                 view.translationY = originalY + travel * (touch.y - 0.5f) * height * 0.12f
             }
+            TransitionStyle.TOUCH_ZOOM -> {
+                view.pivotX = touch.x * width
+                view.pivotY = touch.y * height
+                val reveal = 1f - p * if (outgoing) 0.12f else 0.80f
+                view.scaleX = scaleX * reveal
+                view.scaleY = scaleY * reveal
+            }
             TransitionStyle.NONE -> Unit
         }
-        if (outgoing || options.style == TransitionStyle.RADIAL_TOUCH_FOCUS) {
+        if (options.style != TransitionStyle.TOUCH_ZOOM && (outgoing || options.style == TransitionStyle.RADIAL_TOUCH_FOCUS)) {
             val shrink = p * if (depth) 0.08f else 0.035f
             view.scaleX = scaleX * (1f - shrink)
             view.scaleY = scaleY * (1f - shrink)
@@ -95,7 +105,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
             scrim.setBounds(0, 0, view.width, view.height)
             scrim.color = Color.argb((48 * p).toInt(), 0, 0, 0)
         }
-        val radius = options.radius * when (budget.tier(options.adaptive)) { 2 -> 0f; 1 -> 0.5f; else -> 1f }
+        val radius = options.radius * when (budget.tier(options.adaptive)) { 4 -> 0f; 3 -> 0.25f; 2 -> 0.5f; 1 -> 0.75f; else -> 1f }
         if (Build.VERSION.SDK_INT >= 35 && !shaderFailed && view.isHardwareAccelerated) {
             if (p <= 0.005f || radius == 0f) clearBlur(view)
             else if (width > 0f && height > 0f) {
@@ -114,6 +124,20 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
     fun spring(from: Float, to: Float, initialVelocity: Float = 0f, frame: (Float) -> Unit, finished: () -> Unit) {
         cancelSpring()
         frame(from)
+        if (options.curve != 0) {
+            val animator = android.animation.ValueAnimator.ofFloat(from, to)
+            animator.duration = options.duration
+            animator.interpolator = Motion.curve(options.curve)
+            animator.addUpdateListener { runCatching { frame(it.animatedValue as Float) } }
+            animator.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (timeline === animator) { timeline = null; runCatching(finished) }
+                }
+            })
+            timeline = animator
+            animator.start()
+            return
+        }
         val spring = SpringAnimation(FloatValueHolder(from)).apply {
             this.spring = SpringForce(to).setStiffness(options.stiffness).setDampingRatio(options.damping)
             setMinimumVisibleChange(0.0015f)
@@ -126,6 +150,9 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
     }
 
     fun cancelSpring() {
+        val animator = timeline
+        timeline = null
+        animator?.cancel()
         val running = animation
         animation = null
         running?.cancel()
@@ -140,6 +167,8 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
         cancelSpring()
         val view = target.get() ?: return
         clearBlur(view)
+        view.pivotX = originalPivotX
+        view.pivotY = originalPivotY
         view.translationX = originalX
         view.translationY = originalY
         view.scaleX = scaleX

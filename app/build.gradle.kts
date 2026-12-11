@@ -6,8 +6,8 @@ android {
         applicationId = "dev.gui.settingscanvas"
         minSdk = 35
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.7.0"
+        versionCode = 12
+        versionName = "1.8.0"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -17,6 +17,9 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.google.zxing:core:3.5.3")
     compileOnly("de.robv.android.xposed:api:82")
     testImplementation("junit:junit:4.13.2")
 }

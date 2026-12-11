@@ -34,6 +34,16 @@ class SettingsHook : IXposedHookLoadPackage {
         if (param.packageName != "com.android.settings" || param.processName != "com.android.settings") return
         runCatching {
             installTransitionHooks(param.classLoader)
+            runCatching {
+                val preference = XposedHelpers.findClass("androidx.preference.PreferenceFragmentCompat", param.classLoader)
+                XposedBridge.hookAllMethods(preference, "onCreate", object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) { runCatching {
+                        val fragment = param.thisObject
+                        val page = XposedHelpers.callMethod(fragment, "getActivity") as? Activity ?: return@runCatching
+                        NativeItemRules.register(page, fragment)
+                    } }
+                })
+            }
             val clazz = XposedHelpers.findClass("com.android.settings.homepage.SettingsHomepageActivity", param.classLoader)
             XposedBridge.hookAllMethods(clazz, "onCreate", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -113,7 +123,13 @@ class SettingsHook : IXposedHookLoadPackage {
         runCatching {
             XposedHelpers.findAndHookMethod(Activity::class.java, "dispatchTouchEvent", MotionEvent::class.java, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
-                    transitions.touch(param.thisObject as Activity, param.args[0] as MotionEvent)
+                    val page = param.thisObject as Activity
+                    val event = param.args[0] as MotionEvent
+                    transitions.touch(page, event)
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        sessions[page]?.particleTouch(event)
+                        subpageEffects[page]?.particleTouch(event)
+                    }
                 } }
             })
             XposedHelpers.findAndHookMethod(Activity::class.java, "startActivityForResult", Intent::class.java, Int::class.javaPrimitiveType, Bundle::class.java, object : XC_MethodHook() {
@@ -181,6 +197,7 @@ class SettingsHook : IXposedHookLoadPackage {
         }
 
         fun close() = pause()
+        fun particleTouch(event: MotionEvent) { scene.touch(event.rawX, event.rawY) }
 
         private fun read() {
             val ticket = ++generation
@@ -188,7 +205,11 @@ class SettingsHook : IXposedHookLoadPackage {
                 val options = runCatching { resolver.call(Config.URI, "snapshot", null, null) }.getOrNull()
                 page.runOnUiThread {
                     if (running && ticket == generation) {
-                        scene.update(options ?: Bundle().apply { putBoolean("fxEnabled", false) })
+                        val current = options ?: Bundle().apply { putBoolean("fxEnabled", false) }
+                        scene.update(if (ItemRules.isExcluded(page, current)) Bundle(current).apply { putBoolean("fxEnabled", false) } else current)
+                        runCatching { NativeItemRules.update(page, current) }.getOrDefault(emptyMap()).forEach { (screen, keys) ->
+                            reader.execute { runCatching { resolver.call(Config.URI, "itemCatalog", screen, Bundle().apply { putString("keys", keys) }) } }
+                        }
                         contrast.active(options != null && options.flag("master") && options.flag("highContrast"))
                     }
                 }
@@ -378,10 +399,12 @@ class SettingsHook : IXposedHookLoadPackage {
             val showField = config.flag("fxEnabled") && config.number("fxAtmosphere") != 0 && config.number("fxScope") != 2
             if (canvas != null && (bitmap != null || showField)) {
                 if (!backgrounds.containsKey(canvas)) backgrounds[canvas] = canvas.background
-                val signature = "${bitmap != null}:${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}"
+                val signature = "${bitmap != null}:${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}:" +
+                    ImageTools.adjustments.joinToString { config.number("wallpaper" + it.first).toString() }
                 if (wallpaperSignature != signature || wallpaperSurface == null) {
                     wallpaperSignature = signature
-                    wallpaperSurface = if (bitmap != null) HomepageWallpaper(bitmap, p.page, config.number("wallpaperDim"), config.number("wallpaperFit"))
+                    wallpaperSurface = if (bitmap != null) HomepageWallpaper(bitmap, p.page, config.number("wallpaperDim"), config.number("wallpaperFit"),
+                        ImageTools.filter(config, "wallpaper"), ImageTools.blur(activity, config, "wallpaper"))
                         else android.graphics.drawable.ColorDrawable(p.page)
                 }
                 val surface = requireNotNull(wallpaperSurface)
@@ -460,12 +483,14 @@ class SettingsHook : IXposedHookLoadPackage {
             if (orderedRevision == revision) return
             orderedRevision = revision
             val desired = listOf("network", "connected_devices", "communal", "display", "wallpaper", "apps", "notifications", "sound", "priority_modes", "battery", "storage", "security", "safety_center", "privacy", "location", "emergency", "accessibility", "accounts", "system", "about_device", "support")
+            val custom = ItemRules.homeOrder(config)
             val preferences = (0 until count).mapNotNull { runCatching { XposedHelpers.callMethod(adapter, "getItem", it) }.getOrNull() }
             preferences.forEach { pref -> runCatching {
                 if (!orders.containsKey(pref)) orders[pref] = XposedHelpers.callMethod(pref, "getOrder") as Int
                 val name = XposedHelpers.callMethod(pref, "getKey")?.toString().orEmpty().removePrefix("top_level_")
                 val index = desired.indexOf(name)
-                val order = if (config.flag("referenceOrder") && index >= 0) -1000 + index * 10 else orders[pref] ?: 0
+                val customIndex = custom.indexOf("top_level_$name")
+                val order = if (customIndex >= 0) -5000 + customIndex * 10 else if (config.flag("referenceOrder") && index >= 0) -1000 + index * 10 else orders[pref] ?: 0
                 if (XposedHelpers.callMethod(pref, "getOrder") != order) XposedHelpers.callMethod(pref, "setOrder", order)
             } }
         }
@@ -524,11 +549,12 @@ class SettingsHook : IXposedHookLoadPackage {
             scrollPosition()
             header?.updatePlayback(resumed)
         }
+        fun particleTouch(event: MotionEvent) { effects.touch(event.rawX, event.rawY) }
         fun rowBound(row: View) { styler.invalidate(row); scheduleRows() }
         fun scheduleRows() { if (!closed && !main.hasCallbacks(rowsTask)) main.postDelayed(rowsTask, 16) }
         fun playback(active: Boolean) { resumed = active; effects.active(active); homeMotion.active(active); header?.updatePlayback(active) }
         fun animatePage(page: Activity) {
-            if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config)) return
+            if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config) || ItemRules.isExcluded(page, config)) return
             val content = page.findViewById<ViewGroup>(android.R.id.content)
             val view = content?.getChildAt(0) ?: return
             HomeMotion.enterPage(view, config)

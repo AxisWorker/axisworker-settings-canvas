@@ -19,8 +19,10 @@ internal class PerformanceBudget(c: Context) {
             val temperature = power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
             val charge = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
             level = when {
-                temperature >= PowerManager.THERMAL_STATUS_SEVERE || charge in 0..8 -> 2
-                temperature >= PowerManager.THERMAL_STATUS_MODERATE || charge in 9..20 -> 1
+                temperature >= PowerManager.THERMAL_STATUS_SEVERE || charge in 0..5 -> 4
+                temperature >= PowerManager.THERMAL_STATUS_MODERATE || charge in 6..10 -> 3
+                charge in 11..18 -> 2
+                charge in 19..30 || power?.isPowerSaveMode == true -> 1
                 else -> 0
             }
         }

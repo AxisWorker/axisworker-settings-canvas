@@ -88,13 +88,14 @@ class RowStyler {
         val c = row.context
         val p = Palette(c, b)
         remember(row)
-        if (b.flag("cards")) {
+        val cardStyle = ItemRules.json(b, "categoryCards").optInt(key)
+        if ((b.flag("cards") || cardStyle != 0) && cardStyle != 4) {
             val radius = c.dp(b.number("cardRadius")).toFloat()
             val inner = if (b.flag("groupCards")) c.dp(3).toFloat() else radius
             val top = if (!b.flag("groupCards") || first) radius else inner
             val bottom = if (!b.flag("groupCards") || last) radius else inner
             val bg = GradientDrawable().apply {
-                if (b.flag("glassCards") && !b.flag("highContrast")) {
+                if ((cardStyle == 2 || cardStyle == 0 && b.flag("glassCards")) && !b.flag("highContrast")) {
                     orientation = GradientDrawable.Orientation.TL_BR
                     val alpha = (b.number("cardOpacity") * 2.55f).toInt().coerceIn(0, 255)
                     val base = (p.card and 0x00FFFFFF) or (alpha shl 24)
@@ -105,11 +106,15 @@ class RowStyler {
                     setColor((p.card and 0x00FFFFFF) or ((opacity * 255 / 100) shl 24))
                 }
                 cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
-                if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
+                if (cardStyle == 3) { setColor(Color.TRANSPARENT); setStroke(c.dp(maxOf(1, b.number("cardBorder"))), p.outline) }
+                else if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }
             row.background = RippleDrawable(ColorStateList.valueOf(0x33888888), bg, null)
             row.clipToOutline = true
             row.foreground = null
+        } else if (cardStyle == 4) {
+            row.touchBackground(shape(Color.TRANSPARENT, 0f))
+            row.clipToOutline = false
         }
         row.minimumHeight = c.dp(b.number("rowHeight"))
         row.setPadding(c.dp(b.number("rowPadding")), c.dp(10), c.dp(b.number("rowPadding")), c.dp(10))
@@ -143,8 +148,9 @@ class RowStyler {
         }
         (row.findViewById<View>(android.R.id.icon) as? ImageView)?.let { icon ->
             remember(icon)
+            val custom = CategoryIcons.icon(c, key, b.getLong("iconsVersion"))
             val iconMode = b.number("iconPalette")
-            if (iconMode != 0 || b.flag("coloredIcons")) {
+            if (custom != null || iconMode != 0 || b.flag("coloredIcons")) {
                 val size = c.dp(b.number("iconSize"))
                 val color = when (iconMode) {
                     1 -> p.title
@@ -157,8 +163,8 @@ class RowStyler {
                     3 -> runCatching { Color.parseColor(b.value("iconGlyphColor")) }.getOrDefault(p.title)
                     else -> if (b.flag("whiteIcons")) Color.WHITE else p.title
                 }
-                icon.setImageDrawable(icon.drawable?.constantState?.newDrawable()?.mutate() ?: icon.drawable)
-                icon.imageTintList = ColorStateList.valueOf(glyph)
+                icon.setImageDrawable(custom ?: icon.drawable?.constantState?.newDrawable()?.mutate() ?: icon.drawable)
+                icon.imageTintList = if (custom == null) ColorStateList.valueOf(glyph) else null
                 icon.background = shape(color, when (b.number("iconShape")) { 1 -> c.dp(12).toFloat(); 2 -> c.dp(4).toFloat(); else -> size / 2f })
                 icon.scaleType = ImageView.ScaleType.FIT_CENTER
                 val inset = (size * 0.23f).toInt()

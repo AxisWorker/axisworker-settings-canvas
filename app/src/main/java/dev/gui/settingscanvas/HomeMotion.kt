@@ -161,7 +161,7 @@ class HomeMotion(private val host: View) {
             view.scaleY = view.scaleX
             view.animate().translationX(0f).translationY(0f).rotationY(0f).scaleX(1f).scaleY(1f)
                 .setStartDelay(0).setDuration(config.number("motionDuration").toLong())
-                .setInterpolator(PathInterpolator(0.18f, 0.78f, 0.24f, if (style == 3) 1.2f else 1f))
+                .setInterpolator(if (config.number("entryCurve") == 0) PathInterpolator(0.18f, 0.78f, 0.24f, if (style == 3) 1.2f else 1f) else Motion.curve(config.number("entryCurve")))
                 .start()
         }
     }

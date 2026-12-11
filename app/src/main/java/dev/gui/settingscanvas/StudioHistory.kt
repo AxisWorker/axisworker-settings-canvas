@@ -21,7 +21,7 @@ internal object StudioState {
             if (values.has(key)) editor.putInt(key, values.optInt(key, spec.default).coerceIn(spec.low, spec.high))
         }
         Config.strings.forEach { (key, default) ->
-            if (values.has(key)) editor.putString(key, values.optString(key, default).take(if (key == "rowTitles") 8192 else 160))
+            if (values.has(key)) editor.putString(key, values.optString(key, default).take(Config.textLimit(key)))
         }
         editor.apply()
         Config.notify(c)

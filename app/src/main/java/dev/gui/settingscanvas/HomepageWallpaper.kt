@@ -12,10 +12,13 @@ class HomepageWallpaper(
     private val image: Bitmap,
     private val base: Int,
     private val dim: Int,
-    private val fit: Int
+    private val fit: Int,
+    private val filter: ColorFilter? = null,
+    private val blur: android.graphics.RenderEffect? = null
 ) : Drawable() {
     private val destination = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var node: android.graphics.RenderNode? = null
 
     override fun draw(canvas: Canvas) {
         val x = bounds.width().toFloat() / image.width
@@ -31,11 +34,27 @@ class HomepageWallpaper(
         paint.color = base
         canvas.drawRect(bounds, paint)
         paint.alpha = 255
-        canvas.drawBitmap(image, null, destination, paint)
+        paint.colorFilter = filter
+        if (blur != null && canvas.isHardwareAccelerated && !bounds.isEmpty) {
+            val layer = node ?: android.graphics.RenderNode("Canvas wallpaper").also { node = it }
+            if (!layer.hasDisplayList()) {
+                layer.setPosition(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                layer.setRenderEffect(blur)
+                val recorder = layer.beginRecording()
+                try {
+                    recorder.translate(-bounds.left.toFloat(), -bounds.top.toFloat())
+                    recorder.drawBitmap(image, null, destination, paint)
+                } finally { layer.endRecording() }
+            }
+            canvas.drawRenderNode(layer)
+        } else canvas.drawBitmap(image, null, destination, paint)
+        paint.colorFilter = null
         paint.color = (dim * 255 / 100) shl 24
         canvas.drawRect(bounds, paint)
         canvas.restore()
     }
+
+    override fun onBoundsChange(bounds: android.graphics.Rect) { node?.discardDisplayList() }
 
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(filter: ColorFilter?) {}

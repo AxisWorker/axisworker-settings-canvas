@@ -37,6 +37,14 @@ class ConfigProvider : ContentProvider() {
                     }
                 }
             }
+        } else if (method == "itemCatalog" && Binder.getCallingUid() != Process.myUid()) {
+            val screen = arg.orEmpty()
+            val keys = extras?.getString("keys").orEmpty()
+            require(screen.matches(Regex("com[.]android[.]settings[.][A-Za-z0-9_.$]{1,152}")) && keys.length <= 20_000)
+            val values = org.json.JSONArray(keys)
+            require(values.length() <= 180)
+            val catalog = c.getSharedPreferences("item-catalog", 0)
+            if (catalog.contains(screen) || catalog.all.size < 80) catalog.edit().putString(screen, keys).apply()
         } else require(method == "snapshot")
         return Config.snapshot(c)
     }
@@ -47,6 +55,7 @@ class ConfigProvider : ContentProvider() {
         val file = when (uri) {
             Config.IMAGE -> File(c.filesDir, "image.original").takeIf { it.exists() } ?: File(c.filesDir, "header.png")
             Config.WALLPAPER -> File(c.filesDir, "wallpaper.original")
+            Config.ICONS -> File(c.filesDir, "category-icons.zip")
             Config.FONT -> File(c.filesDir, "custom-font.original")
             Config.AVATAR -> File(c.filesDir, "avatar.original")
             else -> throw FileNotFoundException("Unknown endpoint")

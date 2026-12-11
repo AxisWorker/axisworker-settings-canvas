@@ -36,6 +36,17 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private val keepClear = ArrayList<View>(40)
     private val budget = PerformanceBudget(host.context)
     private var loadTier = 0
+    private var touchAt = -10f
+    private var touchX = 0f
+    private var touchY = 0f
+
+    fun touch(rawX: Float, rawY: Float) {
+        if (!started || config.number("particleTouch") == 0) return
+        host.getLocationOnScreen(position)
+        touchX = rawX - position[0]
+        touchY = rawY - position[1]
+        touchAt = clock
+    }
     private val density = host.resources.displayMetrics.density
     private val random = Random(524)
     private val particles = List(96) { Particle(random.nextFloat(), random.nextFloat(), 0.52f + random.nextFloat(), 0.55f + random.nextFloat()) }
@@ -107,8 +118,9 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         val now = SystemClock.uptimeMillis()
         loadTier = budget.tier(config.flag("adaptiveEffects"))
         val fps = when {
-            loadTier == 2 -> 66L
-            loadTier == 1 || config.flag("fxThirty") -> 33L
+            loadTier >= 4 -> 66L
+            loadTier == 3 -> 50L
+            loadTier > 0 || config.flag("fxThirty") -> 33L
             else -> 16L
         }
         if (lastFrame != 0L) clock += (now - lastFrame).coerceAtMost(85L) / 1000f
@@ -220,15 +232,29 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         val direction = when (config.number("fxDirection")) { 1 -> -1f; 2 -> 0f; else -> 1f }
         canvas.save()
         if (protectContent) for (view in keepClear) if (place(view, target)) canvas.clipOutRect(target)
-        for (i in 0 until minOf(particles.size, config.number("fxDensity"), if (loadTier == 2) 12 else if (loadTier == 1) 36 else 96)) {
+        for (i in 0 until minOf(particles.size, config.number("fxDensity"), when (loadTier) { 4 -> 12; 3 -> 22; 2 -> 36; 1 -> 65; else -> 96 })) {
             val p = particles[i]
             val size = p.size * config.number("fxSize") * density
             val wobble = sin(travel * (0.4f + p.speed) + p.y * 6) * config.number("fxDrift") * density
             val multiplier = when (style) { 2 -> 3.3f; 3 -> 0.58f; 5 -> 1.85f; else -> 1f }
             val dy = travel * p.speed * multiplier * 0.065f
-            val y = wrap(p.y + (if (style == 3) -direction else direction) * dy) * height
-            val x = if (direction == 0f) wrap(p.x + dy) * width + wobble else p.x * width + wobble
-            paint.color = color
+            var y = wrap(p.y + (if (style == 3) -direction else direction) * dy) * height
+            var x = if (direction == 0f) wrap(p.x + dy) * width + wobble else p.x * width + wobble
+            val reaction = config.number("particleTouch")
+            val age = clock - touchAt
+            if (reaction != 0 && age in 0f..0.7f) {
+                val dx = x - touchX
+                val deltaY = y - touchY
+                val distance = sqrt(dx * dx + deltaY * deltaY)
+                val range = 140f * density
+                if (distance in 1f..range) {
+                    val strength = (1f - age / 0.7f) * (1f - distance / range) * 55f * density
+                    val sign = if (reaction == 1) 1f else -1f
+                    x += sign * (dx / distance) * strength
+                    y += sign * (deltaY / distance) * strength
+                }
+            }
+            paint.color = if (style == 13) intArrayOf(0xFFE69FFF.toInt(), 0xFF9BE7FF.toInt(), 0xFFFFD480.toInt())[i % 3] else color
             paint.alpha = (alpha * (0.44f + p.y * 0.56f)).roundToInt().coerceIn(0, 255)
             paint.strokeWidth = maxOf(1f, size * 0.32f)
             paint.strokeCap = Paint.Cap.ROUND
@@ -249,6 +275,30 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
                     val tail = size * 6
                     canvas.drawLine(x, y, x - tail * 0.75f, y - tail * direction, paint)
                     canvas.drawCircle(x, y, size * 0.56f, paint)
+                }
+                7 -> {
+                    canvas.drawLine(x - size, y, x + size, y, paint)
+                    canvas.drawLine(x, y - size, x, y + size, paint)
+                    canvas.drawCircle(x, y, size * 0.52f, paint)
+                }
+                8 -> {
+                    canvas.save()
+                    canvas.rotate(travel * 25f + i * 17f, x, y)
+                    canvas.drawOval(x - size, y - size * 1.8f, x + size, y + size * 1.8f, paint)
+                    canvas.restore()
+                }
+                9 -> canvas.drawLine(x - size, y + size, x + size, y - size * 2, paint)
+                10 -> canvas.drawLine(x, y, x + size * 0.35f, y + size * 4.5f, paint)
+                11 -> {
+                    canvas.drawLine(x - size, y, x + size, y, paint)
+                    canvas.drawLine(x, y - size, x, y + size, paint)
+                }
+                12 -> canvas.drawCircle(x, y, size * (0.7f + (sin(travel + i) + 1f) * 0.25f), paint)
+                13 -> {
+                    canvas.save()
+                    canvas.rotate(travel * 32f + i * 21f, x, y)
+                    canvas.drawRect(x - size, y - size * 0.6f, x + size, y + size * 0.6f, paint)
+                    canvas.restore()
                 }
                 6 -> when (config.number("fxShape")) {
                     1 -> canvas.drawRect(x - size, y - size, x + size, y + size, paint)
@@ -430,7 +480,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     }
 
     companion object {
-        val atmosphere = arrayOf("Off", "Snow", "Waterfall", "Embers", "Bubbles", "Meteors", "Custom")
+        val atmosphere = arrayOf("Off", "Snow", "Waterfall", "Embers", "Bubbles", "Meteors", "Custom", "Holiday snow", "Autumn leaves", "Sparks", "Rain", "Stars", "Fireflies", "Confetti")
         val titleStyles = arrayOf("Off", "Iridescent", "Light sweep", "Chrome", "Aurora")
         val cardStyles = arrayOf("Off", "Pulse outline", "Edge sweep", "Corner tracers", "Moving dashes")
     }

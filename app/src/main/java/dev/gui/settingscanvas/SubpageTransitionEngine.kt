@@ -43,6 +43,11 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         var back: OnBackAnimationCallback? = null
         var backEdge = 1f
         var backProgress = 0f
+        var backOriginX = 0f
+        var backOriginY = 0f
+        var backTarget: WeakReference<View>? = null
+        var backFocus = TouchFocus()
+        var backStyle: TransitionStyle? = null
         var preDraw: WeakReference<ViewTreeObserver.OnPreDrawListener>? = null
         var preDrawView: WeakReference<View>? = null
     }
@@ -59,7 +64,7 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
 
     fun options(page: Activity): TransitionOptions? {
         val value = config ?: return null
-        if (Build.VERSION.SDK_INT < 35 || !value.flag("master") || !value.flag("pageMotion") || !Motion.allowed(page, value)) return null
+        if (Build.VERSION.SDK_INT < 35 || !value.flag("master") || !value.flag("pageMotion") || !Motion.allowed(page, value) || ItemRules.isExcluded(page, value)) return null
         return TransitionOptions.read(value).takeUnless { it.style == TransitionStyle.NONE }
     }
 
@@ -108,7 +113,7 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         val component = intent.component ?: return
         val name = component.className
         if (component.packageName != "com.android.settings" || !supported(name)) return
-        if (options(page) == null || !canLayer(page)) return
+        if (options(page) == null || !canLayer(page) || config?.let { ItemRules.isExcluded(page, it, name + " " + intent.getStringExtra(":settings:show_fragment").orEmpty()) } == true) return
         if (pending?.let { it.source.get() === page && it.destination == name && SystemClock.uptimeMillis() - it.time < 90 } == true) return
         val launch = Launch(WeakReference(page), name, touches[page] ?: TouchFocus())
         pending = launch
@@ -272,14 +277,35 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
                 state.backEdge = if (event.swipeEdge == BackEvent.EDGE_RIGHT) -1f else 1f
                 val location = IntArray(2)
                 view.getLocationOnScreen(location)
-                state.transition = TransitionEngine(view, options, TouchFocus(
+                state.backTarget = WeakReference(view)
+                state.backOriginX = event.touchX
+                state.backOriginY = event.touchY
+                state.backFocus = TouchFocus(
                     ((event.touchX - location[0]) / view.width.coerceAtLeast(1)).coerceIn(0f, 1f),
                     ((event.touchY - location[1]) / view.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                ))
+                )
+                state.backStyle = options.style
+                state.transition = TransitionEngine(view, options, state.backFocus)
                 state.backProgress = 0f
             } }
 
             override fun onBackProgressed(event: BackEvent) { runCatching {
+                val activity = owner.get() ?: return
+                val target = state.backTarget?.get() ?: return
+                val current = config ?: return
+                val options = options(activity) ?: return
+                val dx = event.touchX - state.backOriginX
+                val dy = event.touchY - state.backOriginY
+                val direction = if (kotlin.math.abs(dy) > maxOf(activity.dp(18).toFloat(), kotlin.math.abs(dx) * 1.15f)) {
+                    if (dy < 0) "up" else "down"
+                } else if (state.backEdge > 0f) "right" else "left"
+                val choice = ItemRules.json(current, "gestureTransitions").optInt(direction)
+                val style = TransitionStyle.entries.getOrNull(choice)?.takeUnless { it == TransitionStyle.NONE } ?: options.style
+                if (state.backStyle != style && state.backProgress < 0.30f) {
+                    state.transition?.reset()
+                    state.transition = TransitionEngine(target, options.copy(style = style), state.backFocus)
+                    state.backStyle = style
+                }
                 state.backProgress = event.progress
                 state.transition?.drive(event.progress, outgoing = true, direction = -state.backEdge)
             } }
@@ -319,6 +345,8 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         state.background?.reset()
         state.transition = null
         state.background = null
+        state.backTarget = null
+        state.backStyle = null
         restoreWindow(page, state)
     }
 

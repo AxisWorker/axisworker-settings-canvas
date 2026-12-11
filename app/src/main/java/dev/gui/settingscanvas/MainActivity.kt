@@ -47,6 +47,28 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private val exportPack = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) worker.execute {
+            val result = runCatching { CanvasPack.write(this, uri) }
+            runOnUiThread { if (!isDestroyed) toast(if (result.isSuccess) "ZIP exported" else "Could not export ZIP") }
+        }
+    }
+    private val importPack = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) worker.execute {
+            val archive = runCatching { CanvasPack.open(this, uri) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed) archive?.close()
+                else if (archive == null) toast("Invalid or oversized Settings Canvas ZIP")
+                else chooseRestoreSections(archive)
+            }
+        }
+    }
+    private val pickIconZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importIcons(uri, false)
+    }
+    private val pickIconFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) importIcons(uri, true)
+    }
     private var pickingAvatar = false
     private var pickingWallpaper = false
     private var previewWallpaper: android.graphics.Bitmap? = null
@@ -119,7 +141,7 @@ class MainActivity : ComponentActivity() {
                 val e = Config.prefs(this).edit()
                 Config.flags.forEach { (k, _) -> if (json.has(k)) e.putBoolean(k, json.getBoolean(k)) }
                 Config.numbers.forEach { (k, v) -> if (json.has(k)) e.putInt(k, json.getInt(k).coerceIn(v.low, v.high)) }
-                Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
+                Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(Config.textLimit(k))) }
                 e.putString("preset", "Imported").apply()
                 Config.notify(this)
             }
@@ -161,7 +183,9 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, backCallback)
         findViewById<ScrollView>(R.id.scroll).viewTreeObserver.addOnScrollChangedListener(scrollListener)
         buildUi()
+        handleLauncherShortcut(intent)
     }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleLauncherShortcut(intent) }
     override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); outState.putBoolean("pickingWallpaper", pickingWallpaper); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun text(value: String, size: Int = 14) = TextView(this).apply { text = value; textSize = size.toFloat(); setTextColor(StudioColors(this@MainActivity).text); setPadding(0, dp(6), 0, dp(8)) }
@@ -229,11 +253,21 @@ class MainActivity : ComponentActivity() {
                 controls.addView(text("Recovery mode paused customization after three consecutive Settings crashes. You can re-enable it below.", 15))
             }
             button(controls, "Find a control") { searchControls() }
+            favorites().forEach { favorite ->
+                if (panels.containsKey(favorite)) button(controls, "★ $favorite") { showPage(favorite) }
+            }
             toggle(controls, "master", "Enable customization")
             val dashboard = StudioDashboard(this, { showPage(it) }, { restartSettings(it) })
             dashboard.render(controls)
             dashboardCards = dashboard.animated
         } else {
+            button(controls, if (currentPage in favorites()) "Remove from favorites" else "Add to favorites") {
+                val current = currentPage
+                val saved = favorites().toMutableList()
+                if (!saved.remove(current)) saved.add(current)
+                getSharedPreferences("studio-favorites", 0).edit().putString("pages", org.json.JSONArray(saved).toString()).apply()
+                showPage(current)
+            }
             val historyRow = LinearLayout(this)
             val undo = button(historyRow, "Undo") { replayEdit(history.undo()) }
             val redo = button(historyRow, "Redo") { replayEdit(history.redo()) }
@@ -474,6 +508,20 @@ class MainActivity : ComponentActivity() {
             button(body, "Remove custom avatar") { removeImage(true) }
         }
         section("Banner and image quality") { body ->
+            button(body, "Full-screen banner preview and crop") {
+                worker.execute {
+                    val bitmap = ImageTools.sample(this)
+                    runOnUiThread {
+                        if (!isDestroyed) ImageTools.show(this, bitmap, Config.snapshot(this)) {
+                            StudioState.apply(this, it)
+                            showPage("Banner and image quality")
+                        }
+                    }
+                }
+            }
+            ImageTools.adjustments.forEach { (id, title) ->
+                slider(body, "banner$id", "Banner $title", if (id == "Blur") " dp" else "%")
+            }
             toggle(body, "enabled", "Show device banner")
             button(body, "Choose banner image or GIF") { pickingAvatar = false; picker.launch("image/*") }
             button(body, "Use built-in vector waves") { removeImage(false) }
@@ -495,6 +543,14 @@ class MainActivity : ComponentActivity() {
             toggle(body, "bannerShadow", "Device name text shadow")
         }
         section("Cards and layout") { body ->
+            button(body, "Card style by category") { chooseCategoryStyle() }
+            button(body, "Reorder homepage categories") {
+                val defaults = ItemRules.homeKeys
+                val custom = ItemRules.homeOrder(Config.snapshot(this))
+                OrderDialog.show(this, "Reorder homepage", (custom + defaults).distinct(), defaults) {
+                    changed("homepageOrder", if (it == defaults) "[]" else org.json.JSONArray(it).toString())
+                }
+            }
             button(body, "Card density presets") {
                 val names = arrayOf("Comfortable", "Compact", "Spacious")
                 val dimensions = listOf(listOf(76, 16, 18, 24, 2), listOf(60, 12, 9, 14, 1), listOf(94, 22, 28, 32, 4))
@@ -522,6 +578,15 @@ class MainActivity : ComponentActivity() {
             toggle(body, "hideSummaries", "Hide category summaries")
         }
         section("Icons and typography") { body ->
+            body.addView(text("Name PNG or SVG icons after category keys, for example display.png or top_level_network.svg.", 14))
+            button(body, "Import ZIP icon pack") { pickIconZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            button(body, "Import folder of icons") { pickIconFolder.launch(null) }
+            button(body, "Remove custom icon pack") {
+                File(filesDir, "category-icons.zip").delete()
+                Config.prefs(this).edit().remove("iconsVersion").apply()
+                Config.notify(this)
+                updatePreview()
+            }
             toggle(body, "coloredIcons", "Colorful category icons")
             toggle(body, "whiteIcons", "White icon glyphs")
             slider(body, "iconSize", "Icon size")
@@ -565,6 +630,9 @@ class MainActivity : ComponentActivity() {
             }
             choice(body, "wallpaperFit", "Background framing", arrayOf("Fill", "Fit", "Top crop"))
             slider(body, "wallpaperDim", "Background dim", "%")
+            ImageTools.adjustments.forEach { (id, title) ->
+                slider(body, "wallpaper$id", "Background $title", if (id == "Blur") " dp" else "%")
+            }
             slider(body, "wallpaperCardOpacity", "Card opacity over photo", "%")
             body.addView(text("PALETTE", 13).apply { letterSpacing = 0.12f })
             toggle(body, "useCustomColors", "Use custom colors")
@@ -572,6 +640,7 @@ class MainActivity : ComponentActivity() {
             listOf("pageColor" to "Page", "cardColor" to "Cards", "accentColor" to "Accent", "titleColor" to "Titles", "summaryColor" to "Summaries", "searchColor" to "Search", "borderColor" to "Banner border", "bannerTextColor" to "Banner text").forEach { color(body, it.first, it.second) }
         }
         section("Rename categories") { body ->
+            button(body, "Edit items inside subpages") { chooseNativePage() }
             body.addView(text("Rename visible homepage entries. Leave blank to keep the ROM title."))
             val names = arrayOf("Network & internet", "Connected devices", "Display", "Wallpaper & style", "Apps", "Notifications", "Sound", "Battery", "Storage", "Security", "Privacy", "Location", "Accessibility", "Accounts", "System", "About device")
             val keys = arrayOf("network", "connected_devices", "display", "wallpaper", "apps", "notifications", "sound", "battery", "storage", "security", "privacy", "location", "accessibility", "accounts", "system", "about_device")
@@ -594,6 +663,7 @@ class MainActivity : ComponentActivity() {
             toggle(body, "fxThirty", "Limit effects to 30 frames per second")
             body.addView(text("ATMOSPHERE", 13).apply { letterSpacing = 0.12f })
             choice(body, "fxAtmosphere", "Background particles", EffectsScene.atmosphere)
+            choice(body, "particleTouch", "Particle touch reaction", arrayOf("Off", "Repel", "Attract"))
             color(body, "fxAtmosphereColor", "Particle color")
             slider(body, "fxDensity", "Particle count", "")
             slider(body, "fxOpacity", "Particle opacity", "%")
@@ -653,6 +723,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         section("Motion and playback") { body ->
+            input(body, "motionExclusions", "Exclude pages from motion, e.g. wifi, bluetooth")
+            choice(body, "motionCurve", "Subpage transition curve", arrayOf("Spring", "Linear", "Ease", "Bounce"))
+            choice(body, "entryCurve", "Page opening curve", arrayOf("Default spring", "Linear", "Ease", "Bounce"))
+            choice(body, "pressCurve", "Press release curve", arrayOf("Default", "Linear", "Ease", "Bounce"))
+            button(body, "Transitions by back gesture direction") { directionStyles() }
             body.addView(text("Animation respects Android's animation setting and can pause in battery saver. GIFs pause when offscreen.", 14))
             toggle(body, "motionEnabled", "Enable motion effects")
             addMotionDemo(body)
@@ -689,6 +764,7 @@ class MainActivity : ComponentActivity() {
             button(body, "Replay Settings entry") { HomeMotion.enterPage(sample, Config.snapshot(this)) }
         }
         section("Advanced") { body ->
+            button(body, "Pin Settings or preset shortcut") { shortcutPicker() }
             toggle(body, "master", "Enable customization")
             toggle(body, "hideEmptyRows", "Collapse empty homepage separators")
             toggle(body, "respectPowerSaver", "Respect battery saver")
@@ -708,6 +784,11 @@ Changes save live. The header scrolls away with the page.""", 15))
             button(body, "Source code") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/AxisWorker/axisworker-settings-canvas"))) }
         }
         section("Saved presets") { body ->
+            button(body, "Export ZIP with images") { exportPack.launch("SettingsCanvas-Pack.zip") }
+            button(body, "Import ZIP and choose sections") { importPack.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            button(body, "Share appearance as QR code") { showPresetQr() }
+            button(body, "Import scanned QR text") { pastePresetQr() }
+            button(body, "Reset a section") { resetSection() }
             button(body, "Restore pre-update appearance") {
                 worker.execute {
                     val before = StudioState.read(StudioState.previous(this))?.optJSONObject("appearance")
@@ -763,7 +844,7 @@ Changes save live. The header scrolls away with the page.""", 15))
         val e = Config.prefs(this).edit()
         Config.flags.forEach { (k, _) -> if (json.has(k)) e.putBoolean(k, json.getBoolean(k)) }
         Config.numbers.forEach { (k, spec) -> if (json.has(k)) e.putInt(k, json.getInt(k).coerceIn(spec.low, spec.high)) }
-        Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
+        Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(Config.textLimit(k))) }
         e.putString("preset", name).apply(); Config.notify(this)
     }
     private fun addTransitionPreview(parent: LinearLayout) {
@@ -895,6 +976,11 @@ Changes save live. The header scrolls away with the page.""", 15))
         parent.addView(stage, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         val scene = EffectsScene(stage, true)
         demoEffects = scene
+        stage.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) scene.touch(event.rawX, event.rawY)
+            if (event.actionMasked == android.view.MotionEvent.ACTION_UP) stage.performClick()
+            true
+        }
         stage.post {
             if (demoEffects === scene) {
                 refreshEffectsDemo()
@@ -963,6 +1049,187 @@ Changes save live. The header scrolls away with the page.""", 15))
             runOnUiThread { if (!isDestroyed) updatePreview() }
         }
     }
+    private fun favorites(): List<String> {
+        val stored = getSharedPreferences("studio-favorites", 0).getString("pages", "[]")
+        val pages = runCatching { org.json.JSONArray(stored) }.getOrDefault(org.json.JSONArray())
+        return (0 until pages.length()).map { pages.optString(it) }.distinct()
+    }
+
+    private fun importIcons(uri: android.net.Uri, folder: Boolean) {
+        worker.execute {
+            val result = runCatching { CategoryIcons.import(this, uri, folder) }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    toast(if (result.isSuccess) "Icon pack imported" else "Invalid PNG/SVG icon pack")
+                    updatePreview()
+                }
+            }
+        }
+    }
+
+    private fun chooseCategoryStyle() {
+        val keys = ItemRules.homeKeys
+        MaterialAlertDialogBuilder(this).setTitle("Choose a category").setItems(keys.map(ItemRules::friendly).toTypedArray()) { _, index ->
+            val key = keys[index]
+            val cards = ItemRules.json(Config.snapshot(this), "categoryCards")
+            MaterialAlertDialogBuilder(this).setTitle(ItemRules.friendly(key))
+                .setSingleChoiceItems(ItemRules.cardNames, cards.optInt(key)) { dialog, chosen ->
+                    if (chosen == 0) cards.remove(key) else cards.put(key, chosen)
+                    changed("categoryCards", cards.toString())
+                    dialog.dismiss()
+                }.setNegativeButton("Close", null).show()
+        }.show()
+    }
+
+    private fun chooseNativePage() {
+        val opened = getSharedPreferences("item-catalog", 0).all.filterValues { it is String }.toSortedMap()
+        val screens = opened.keys.toTypedArray()
+        if (screens.isEmpty()) {
+            toast("Open a native Settings subpage first so Canvas can list its preferences")
+            return
+        }
+        MaterialAlertDialogBuilder(this).setTitle("Choose a Settings subpage")
+            .setItems(screens.map { it.substringAfterLast('.') }.toTypedArray()) { _, index ->
+                val screen = screens[index]
+                val found = org.json.JSONArray(opened.getValue(screen) as String)
+                val keys = (0 until found.length()).map { found.getString(it) }
+                chooseNativeItem(screen, keys)
+            }.show()
+    }
+
+    private fun chooseNativeItem(screen: String, keys: List<String>) {
+        val names = keys.map(ItemRules::friendly).toTypedArray()
+        val all = ItemRules.json(Config.snapshot(this), "itemRules")
+        val rules = all.optJSONObject(screen) ?: JSONObject()
+        MaterialAlertDialogBuilder(this).setTitle(screen.substringAfterLast('.')).setItems(names) { _, index ->
+            val key = keys[index]
+            val rule = rules.optJSONObject(key) ?: JSONObject()
+            val title = EditText(this).apply { hint = "Custom title"; setSingleLine(); setText(rule.optString("title")) }
+            val hide = CheckBox(this).apply { text = "Hide this item"; isChecked = rule.optBoolean("hide") }
+            val fields = column().apply { setPadding(dp(18), 0, dp(18), 0); addView(title); addView(hide) }
+            MaterialAlertDialogBuilder(this).setTitle(names[index]).setView(fields).setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    val replacement = title.text.toString().trim().take(80)
+                    if (replacement.isEmpty() && !hide.isChecked) rules.remove(key)
+                    else rules.put(key, JSONObject().put("title", replacement).put("hide", hide.isChecked))
+                    changed("itemRules", all.put(screen, rules).toString())
+                }.show()
+        }.setNeutralButton("Reorder") { _, _ ->
+            val stored = rules.optJSONArray("order")
+            val order = if (stored == null) keys else (0 until stored.length()).map { stored.optString(it) }.filter { it in keys }
+            OrderDialog.show(this, "Reorder within native groups", (order + keys).distinct(), keys) {
+                if (it == keys) rules.remove("order") else rules.put("order", org.json.JSONArray(it))
+                changed("itemRules", all.put(screen, rules).toString())
+            }
+        }.setNegativeButton("Close", null).show()
+    }
+
+    private fun directionStyles() {
+        val directions = arrayOf("Left", "Right", "Up", "Down")
+        val styles = arrayOf("Use selected style") + TransitionStyle.entries.drop(1).map { it.label }.toTypedArray()
+        MaterialAlertDialogBuilder(this).setTitle("Choose gesture direction").setItems(directions) { _, index ->
+            val key = directions[index].lowercase()
+            val choices = ItemRules.json(Config.snapshot(this), "gestureTransitions")
+            MaterialAlertDialogBuilder(this).setTitle(directions[index]).setSingleChoiceItems(styles, choices.optInt(key)) { dialog, style ->
+                if (style == 0) choices.remove(key) else choices.put(key, style)
+                changed("gestureTransitions", choices.toString())
+                dialog.dismiss()
+            }.setNegativeButton("Cancel", null).show()
+        }.show()
+    }
+
+    private fun chooseRestoreSections(archive: CanvasPack.Archive) {
+        val sections = CanvasPack.Section.entries
+        val selected = BooleanArray(sections.size) { true }
+        var transferred = false
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Choose sections to restore")
+            .setMultiChoiceItems(sections.map { it.label }.toTypedArray(), selected) { _, index, value -> selected[index] = value }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Restore") { _, _ ->
+                val areas = sections.filterIndexed { i, _ -> selected[i] }.toSet()
+                if (areas.isNotEmpty()) {
+                    transferred = true
+                    worker.execute {
+                        val result = runCatching { CanvasPack.apply(this, archive, areas) }
+                        runOnUiThread {
+                            if (!isDestroyed) {
+                                toast(if (result.isSuccess) "Selected sections restored" else "Could not restore ZIP")
+                                showPage("Saved presets")
+                            }
+                        }
+                    }
+                }
+            }.create()
+        dialog.setOnDismissListener { if (!transferred) archive.close() }
+        dialog.show()
+    }
+
+    private fun showPresetQr() {
+        worker.execute {
+            val bitmap = runCatching {
+                val code = com.google.zxing.qrcode.QRCodeWriter().encode(CanvasPack.qr(this), com.google.zxing.BarcodeFormat.QR_CODE,
+                    640, 640, mapOf(com.google.zxing.EncodeHintType.ERROR_CORRECTION to com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.L))
+                val pixels = IntArray(code.width * code.height) { i ->
+                    if (code[i % code.width, i / code.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                }
+                android.graphics.Bitmap.createBitmap(pixels, code.width, code.height, android.graphics.Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (bitmap == null) { toast("This preset is too large for QR. Use ZIP export."); return@runOnUiThread }
+                val image = ImageView(this).apply { adjustViewBounds = true; setImageBitmap(bitmap); contentDescription = "Settings Canvas sharing QR code" }
+                MaterialAlertDialogBuilder(this).setTitle("Scan appearance QR on another phone").setView(image)
+                    .setPositiveButton("Close", null).show()
+            }
+        }
+    }
+
+    private fun pastePresetQr() {
+        val input = EditText(this).apply { hint = "Paste the SC18 text from the scanner" }
+        MaterialAlertDialogBuilder(this).setTitle("Import QR text").setView(input)
+            .setNegativeButton("Cancel", null).setPositiveButton("Read") { _, _ ->
+                val result = runCatching { CanvasPack.fromQr(input.text.toString()) }
+                result.onSuccess(::chooseRestoreSections).onFailure { toast("Invalid Settings Canvas QR text") }
+            }.show()
+    }
+
+    private fun resetSection() {
+        val sections = CanvasPack.Section.entries
+        MaterialAlertDialogBuilder(this).setTitle("Reset a section").setItems(sections.map { it.label }.toTypedArray()) { _, index ->
+            val section = sections[index]
+            MaterialAlertDialogBuilder(this).setTitle("Reset ${section.label}?").setMessage("Imported files are kept.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
+                    val defaults = StudioState.json(Bundle())
+                    val values = JSONObject()
+                    defaults.keys().forEach { key -> if (key != "master" && CanvasPack.section(key) == section) values.put(key, defaults.get(key)) }
+                    StudioState.apply(this, values.put("preset", "Custom"))
+                    showPage(currentPage)
+                }.show()
+        }.show()
+    }
+
+    private fun shortcutPicker() {
+        val options = (LauncherLinks.targets.keys + Presets.names).toTypedArray()
+        MaterialAlertDialogBuilder(this).setTitle("Pin a shortcut to the launcher").setItems(options) { _, index ->
+            val name = options[index]
+            val accepted = runCatching { LauncherLinks.pin(this, name, index >= LauncherLinks.targets.size) }.getOrDefault(false)
+            if (!accepted) toast("The launcher does not support pinning this shortcut")
+        }.show()
+    }
+
+    private fun handleLauncherShortcut(intent: Intent?) {
+        val (name, preset) = LauncherLinks.resolve(this, intent) ?: return
+        if (preset && name in Presets.names) {
+            Presets.apply(this, name)
+            showPage("Presets")
+            toast("$name applied")
+        } else if (!preset) LauncherLinks.targets[name]?.let { target ->
+            runCatching { startActivity(Intent(target).setPackage("com.android.settings")) }
+                .onFailure { toast("This Settings page is unavailable") }
+        }
+        setIntent(Intent(this, MainActivity::class.java))
+    }
+
     private fun previewConfig(): Bundle {
         val current = Config.snapshot(this)
         if (!comparing) return current
@@ -1129,7 +1396,7 @@ Changes save live. The header scrolls away with the page.""", 15))
         val page = Palette(this, b).page
         val photo = previewWallpaper?.takeIf { !b.flag("highContrast") && b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0 }
         val holder = previewHeader.parent as? View
-        holder?.background = photo?.let { HomepageWallpaper(it, page, b.number("wallpaperDim"), b.number("wallpaperFit")) }
+        holder?.background = photo?.let { HomepageWallpaper(it, page, b.number("wallpaperDim"), b.number("wallpaperFit"), ImageTools.filter(b, "wallpaper"), ImageTools.blur(this, b, "wallpaper")) }
         previewHeader.setBackgroundColor(if (photo == null) page else android.graphics.Color.TRANSPARENT)
         previewRows.removeAllViews()
         previewRows.setBackgroundColor(if (photo == null) page else android.graphics.Color.TRANSPARENT)
