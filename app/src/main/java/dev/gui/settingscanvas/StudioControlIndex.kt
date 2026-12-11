@@ -240,6 +240,10 @@ internal object StudioControlIndex {
         "Motion and playback" to "Stagger between subpage cards",
         "Advanced" to "Hide system bars in Settings",
         "Advanced" to "ROM appearance profile",
-        "About" to "Estimate visual impact"
+        "About" to "Estimate visual impact",
+        "Cards and layout" to "Two columns on large screens",
+        "Cards and layout" to "Move icons to the trailing side",
+        "Colors" to "Sunset city or latitude, longitude",
+        "Motion and playback" to "Homepage fling friction"
     )
 }

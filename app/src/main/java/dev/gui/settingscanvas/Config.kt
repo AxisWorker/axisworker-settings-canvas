@@ -14,7 +14,7 @@ object Config {
     val ICONS = Uri.parse("content://$AUTHORITY/icons")
     val VIDEO = Uri.parse("content://$AUTHORITY/video")
     val flags = linkedMapOf(
-        "master" to true, "fixedHeader" to false, "tabletColumns" to false, "avatarPulse" to false, "videoEnabled" to false, "ghostCards" to false,
+        "master" to true, "fixedHeader" to false, "tabletColumns" to false, "trailingIcons" to false, "avatarPulse" to false, "videoEnabled" to false, "ghostCards" to false,
         "reducedMotion" to false, "immersivePresentation" to false, "debugLayout" to false, "diagnosticSample" to false,
         "categoryHaptics" to false, "transitionHaptics" to false, "hapticSync" to false, "interactionSound" to false,
         "focusOutline" to false, "showEditorTips" to true, "grayscale" to false,
@@ -62,7 +62,7 @@ object Config {
         "titleCase" to Number(0, 0, 2), "warmOverlay" to Number(0, 0, 35), "paletteSchedule" to Number(0, 0, 2),
         "paletteStart" to Number(18, 0, 23), "paletteEnd" to Number(6, 0, 23),
         "avatarBorder" to Number(0, 0, 7), "fxScroll" to Number(0, 0, 100), "fxTilt" to Number(0, 0, 100),
-        "fxNotify" to Number(0, 0, 1), "entryStagger" to Number(0, 0, 75), "hapticStrength" to Number(1, 0, 2),
+        "fxNotify" to Number(0, 0, 1), "entryStagger" to Number(0, 0, 75), "flingFriction" to Number(100, 55, 200), "hapticStrength" to Number(1, 0, 2),
         "motionCurve" to Number(0, 0, 3), "entryCurve" to Number(0, 0, 3), "pressCurve" to Number(0, 0, 3), "particleTouch" to Number(0, 0, 2),
         "bannerBrightness" to Number(0, -60, 60), "bannerContrast" to Number(100, 40, 180),
         "bannerSaturation" to Number(100, 0, 180), "bannerBlur" to Number(0, 0, 12), "bannerSepia" to Number(0, 0, 100),

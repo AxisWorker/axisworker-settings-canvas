@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     private var comparing = false
     private var recoveryDisplayed = false
     private var contrastStatus: TextView? = null
+    private var fontSample: EditText? = null
     private var skipHistory = false
     private val historyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in Config.flags || key in Config.numbers || key in Config.strings || key == "recoveryActive") {
@@ -266,6 +267,7 @@ class MainActivity : ComponentActivity() {
     private fun showPage(page: String) {
         comparing = false
         contrastStatus = null
+        fontSample = null
         transitionPreview?.close()
         transitionPreview = null
         demoMotion?.active(false)
@@ -388,6 +390,7 @@ class MainActivity : ComponentActivity() {
         motionConfig = Config.snapshot(this)
         refreshMotionDemo()
         refreshContrastStatus()
+        fontSample?.typeface = motionConfig.font(this)
         transitionPreview?.update(motionConfig)
         if (key.startsWith("fx") || key == "motionEnabled" || key == "respectPowerSaver") refreshEffectsDemo()
         Config.notify(this)
@@ -900,6 +903,7 @@ class MainActivity : ComponentActivity() {
         }
         section("Cards and layout") { body ->
             toggle(body, "tabletColumns", "Two columns on large screens")
+            toggle(body, "trailingIcons", "Move icons to the trailing side")
             toggle(body, "ghostCards", "Ghost cards")
             toggle(body, "dynamicShadow", "Tinted card shadows")
             toggle(body, "focusOutline", "Keyboard focus outline")
@@ -943,6 +947,7 @@ class MainActivity : ComponentActivity() {
             slider(body, "lineSpacing", "Additional line height")
             choice(body, "titleCase", "Title capitalization", arrayOf("Original", "Uppercase", "Initial capital"))
             val textSample = EditText(this).apply { hint = "Type a font sample"; typeface = Config.snapshot(this@MainActivity).font(this@MainActivity) }
+            fontSample = textSample
             body.addView(textSample, LinearLayout.LayoutParams(-1, dp(54)))
             body.addView(text("Name PNG or SVG icons after category keys, for example display.png or top_level_network.svg.", 14))
             toggle(body, "customIconPack", "Use imported icon pack")
@@ -979,6 +984,7 @@ class MainActivity : ComponentActivity() {
             choice(body, "paletteSchedule", "Schedule light and dark colors", arrayOf("System or fixed", "Hours", "Sunset"))
             slider(body, "paletteStart", "Dark colors start hour", " h")
             slider(body, "paletteEnd", "Dark colors end hour", " h")
+            input(body, "sunsetCity", "Sunset city or latitude, longitude")
             button(body, "Choose sunset city") {
                 val cities = VisualExtras.cityNames
                 MaterialAlertDialogBuilder(this).setTitle("Sunset city").setItems(cities) { _, index ->
@@ -1099,6 +1105,22 @@ class MainActivity : ComponentActivity() {
             }
             val recipes = EffectRecipes.read(this)
             recipes.keys().asSequence().sorted().forEach { name ->
+                recipes.optJSONObject(name)?.let { recipe ->
+                    val thumbnail = TextView(this).apply {
+                        val particle = EffectsScene.atmosphere.getOrElse(recipe.optInt("fxAtmosphere")) { "Off" }
+                        val edge = EffectsScene.cardStyles.getOrElse(recipe.optInt("fxCards")) { "Off" }
+                        val content = EffectsScene.titleStyles.getOrElse(recipe.optInt("fxTitles")) { "Off" }
+                        text = "$particle  ·  $content  ·  $edge"
+                        val foreground = runCatching { android.graphics.Color.parseColor(recipe.optString("fxTitleStart")) }
+                            .getOrDefault(android.graphics.Color.WHITE)
+                        val border = runCatching { android.graphics.Color.parseColor(recipe.optString("fxCardColor")) }
+                            .getOrDefault(0xFF6C6C72.toInt())
+                        setTextColor(foreground)
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        background = shape(0xFF222226.toInt(), dp(12).toFloat(), dp(1), border)
+                    }
+                    body.addView(thumbnail)
+                }
                 val item = button(body, name) {
                     recipes.optJSONObject(name)?.let { EffectRecipes.apply(this, it); showPage("Effects") }
                 }
@@ -1122,6 +1144,7 @@ class MainActivity : ComponentActivity() {
             choice(body, "hapticStrength", "Haptics intensity", arrayOf("Light", "Medium", "Firm"))
             input(body, "motionExclusions", "Exclude pages from motion, e.g. wifi, bluetooth")
             choice(body, "motionCurve", "Subpage transition curve", arrayOf("Spring", "Linear", "Ease", "Bounce"))
+            slider(body, "flingFriction", "Homepage fling friction", "%")
             slider(body, "entryStagger", "Stagger between subpage cards", " ms")
             choice(body, "entryCurve", "Page opening curve", arrayOf("Default spring", "Linear", "Ease", "Bounce"))
             choice(body, "pressCurve", "Press release curve", arrayOf("Default", "Linear", "Ease", "Bounce"))

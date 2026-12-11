@@ -284,6 +284,21 @@ class SettingsHook : IXposedHookLoadPackage {
         private val decorExtras = CanvasOverlay(activity.window.decorView)
         private val homeMotion = HomeMotion(activity.window.decorView)
         private var wallpaper: android.graphics.Bitmap? = null
+        private var frostedWallpaper: android.graphics.Bitmap? = null
+        private var flingScroller: android.widget.OverScroller? = null
+        private var lastFriction = 100
+
+        private fun updateFling(view: View?, percent: Int) {
+            if (percent == lastFriction && (percent == 100 || flingScroller != null)) return
+            val current = flingScroller ?: runCatching {
+                if (view == null) null else XposedHelpers.getObjectField(view, "mScroller") as? android.widget.OverScroller
+            }.getOrNull()
+            if (current != null) {
+                current.setFriction(android.view.ViewConfiguration.getScrollFriction() * percent / 100f)
+                flingScroller = if (percent == 100) null else current
+                lastFriction = percent
+            }
+        }
         private var wallpaperVersion = -1L
         private var wallpaperSurface: Drawable? = null
         private var wallpaperSignature = ""
@@ -458,6 +473,7 @@ class SettingsHook : IXposedHookLoadPackage {
             val appbar = find("app_bar")
             hide(appbar, custom)
             val viewport = find("main_content_scrollable_container")
+            updateFling(viewport, config.number("flingFriction"))
             if (viewport != null) {
                 val lp = viewport.layoutParams
                 if (custom && lp != null) runCatching {
@@ -526,11 +542,16 @@ class SettingsHook : IXposedHookLoadPackage {
             if (version != wallpaperVersion) {
                 wallpaperVersion = version
                 wallpaper = null
+                frostedWallpaper = null
                 if (version > 0) io.execute {
                     val photo = Images.wallpaper(activity)
+                    val frost = photo?.let(FrostedBackdrop::generate)
                     main.post {
                         if (!closed && wallpaperVersion == version) {
                             wallpaper = photo
+                            frostedWallpaper = frost
+                            revision++
+                            scheduleRows()
                             runCatching { applyLayout() }.onFailure { XposedBridge.log(it) }
                         }
                     }
@@ -614,6 +635,7 @@ class SettingsHook : IXposedHookLoadPackage {
             }
             motionList = list
             val motionRows = ArrayList<View>()
+            val wallpaperHost = find("settings_homepage_container")
             val contentPositions = items.indices.filter { RowPolicy.style(items[it].title, "", items[it].category) }
             for (i in 0 until list.childCount) {
                 val row = list.getChildAt(i)
@@ -631,7 +653,7 @@ class SettingsHook : IXposedHookLoadPackage {
                 val next = contentPositions.firstOrNull { it > pos }
                 val first = !config.flag("groupCards") || previous == null || RowStyler.group(items[previous].key) != group
                 val last = !config.flag("groupCards") || next == null || RowStyler.group(items[next].key) != group
-                styler.apply(row, item.key, first, last, style, revision, previous == null)
+                styler.apply(row, item.key, first, last, style, revision, previous == null, frostedWallpaper, wallpaperHost)
                 if ((config.flag("pressMotion") || config.flag("categoryHaptics") || config.flag("interactionSound")) && !touchListeners.containsKey(row)) runCatching {
                     val listenerInfo = XposedHelpers.callMethod(row, "getListenerInfo")
                     val native = XposedHelpers.getObjectField(listenerInfo, "mOnTouchListener") as? View.OnTouchListener
@@ -688,6 +710,7 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         private fun restore() {
             presentation(false)
+            updateFling(null, 100)
             restoreColumns()
             effects.clearBackdrop()
             styler.clear()
@@ -710,6 +733,7 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         fun close() {
             presentation(false)
+            updateFling(null, 100)
             restoreColumns()
             closed = true
             main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask); main.removeCallbacks(minute)

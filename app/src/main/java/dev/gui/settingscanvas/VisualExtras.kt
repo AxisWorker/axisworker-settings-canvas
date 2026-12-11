@@ -37,7 +37,13 @@ internal object VisualExtras {
     val cityNames get() = cities.keys.toTypedArray()
 
     fun sunlight(cityName: String): Boolean? {
-        val city = cities[cityName] ?: return null
+        val city = cities[cityName] ?: cityName.split(',').let {
+            if (it.size != 2) return@let null
+            val lat = it[0].trim().toDoubleOrNull() ?: return@let null
+            val lon = it[1].trim().toDoubleOrNull() ?: return@let null
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return@let null
+            City(lat, lon, java.time.ZoneId.systemDefault().id)
+        } ?: return null
         val now = ZonedDateTime.now(java.time.ZoneId.of(city.zone))
         val yearAngle = (2 * Math.PI / now.toLocalDate().lengthOfYear()) * (now.dayOfYear - 1 + (now.hour - 12) / 24.0)
         val declination = 0.006918 - 0.399912 * cos(yearAngle) + 0.070257 * sin(yearAngle) -

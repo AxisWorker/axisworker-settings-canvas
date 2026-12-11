@@ -25,6 +25,8 @@ class RowStyler {
     )
     private val original = WeakHashMap<View, Saved>()
     private val signatures = WeakHashMap<View, String>()
+    private data class IconOrder(val view: View, val index: Int)
+    private val iconOrders = WeakHashMap<View, IconOrder>()
     private val modifiedTitles = WeakHashMap<TextView, String>()
     private fun remember(v: View) {
         if (original.containsKey(v)) return
@@ -37,6 +39,14 @@ class RowStyler {
             (v as? TextView)?.lineSpacingExtra, (v as? TextView)?.lineSpacingMultiplier, v.elevation)
     }
     private fun restore(v: View, restoreText: Boolean) {
+        iconOrders.remove(v)?.let { order ->
+            val group = v as? ViewGroup
+            if (group != null && order.view.parent === group && group.indexOfChild(order.view) != order.index) {
+                val params = order.view.layoutParams
+                group.removeView(order.view)
+                group.addView(order.view, order.index.coerceAtMost(group.childCount), params)
+            }
+        }
         original.remove(v)?.let { s ->
             v.background = s.background; v.foreground = s.foreground; v.elevation = s.elevation
             v.setPadding(s.padding[0], s.padding[1], s.padding[2], s.padding[3])
@@ -85,7 +95,7 @@ class RowStyler {
         row.visibility = View.GONE
         signatures[row] = "empty"
     }
-    fun apply(row: View, key: String, first: Boolean, last: Boolean, b: Bundle, revision: Int, leading: Boolean = false) {
+    fun apply(row: View, key: String, first: Boolean, last: Boolean, b: Bundle, revision: Int, leading: Boolean = false, blurredWallpaper: android.graphics.Bitmap? = null, wallpaperHost: View? = null) {
         val signature = "$revision:$key:$first:$last:$leading"
         if (signatures[row] == signature) return
         if (signatures.containsKey(row)) restoreRow(row, false)
@@ -99,7 +109,7 @@ class RowStyler {
             val top = if (!b.flag("groupCards") || first) radius else inner
             val bottom = if (!b.flag("groupCards") || last) radius else inner
             val bg = GradientDrawable().apply {
-                if ((cardStyle == 2 || cardStyle == 0 && b.flag("glassCards")) && !b.flag("highContrast")) {
+                if ((cardStyle in setOf(2, 8) || cardStyle == 0 && b.flag("glassCards")) && !b.flag("highContrast")) {
                     orientation = GradientDrawable.Orientation.TL_BR
                     val alpha = (b.number("cardOpacity") * 2.55f).toInt().coerceIn(0, 255)
                     val base = (p.card and 0x00FFFFFF) or (alpha shl 24)
@@ -115,7 +125,10 @@ class RowStyler {
                     ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(p.accent, if (b.number("cardBorder") > 0) p.outline else Color.TRANSPARENT)))
                 else if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }
-            val fill: Drawable = if (cardStyle == 5) {
+            val fill: Drawable = if (cardStyle == 8 && b.flag("wallpaperEnabled") && blurredWallpaper != null && wallpaperHost != null && !b.flag("highContrast")) {
+                val brightness = (p.card and 0xFFFFFF) or ((b.number("wallpaperCardOpacity").coerceIn(36, 87) * 255 / 100) shl 24)
+                FrostedSurface(row, wallpaperHost, blurredWallpaper, brightness, b.number("wallpaperFit"), bg)
+            } else if (cardStyle == 5) {
                 bg.setStroke(c.dp(1), p.outline)
                 val inset = c.dp(4)
                 val layer = GradientDrawable().apply {
@@ -216,6 +229,17 @@ class RowStyler {
                         parent.setPadding(0, 0, c.dp(14), 0)
                         parent.layoutParams?.let { it.width = size + c.dp(14); it.height = maxOf(size, c.dp(48)); parent.layoutParams = it }
                     }
+                }
+            }
+        }
+        if (b.flag("trailingIcons") && row is android.widget.LinearLayout && row.orientation == android.widget.LinearLayout.HORIZONTAL) {
+            var icon = row.findViewById<View>(android.R.id.icon)
+            while (icon != null && icon.parent !== row) icon = icon.parent as? View
+            if (icon != null && icon.parent === row) {
+                val index = row.indexOfChild(icon)
+                if (index in 0 until row.childCount - 1) {
+                    iconOrders[row] = IconOrder(icon, index)
+                    row.bringChildToFront(icon)
                 }
             }
         }
