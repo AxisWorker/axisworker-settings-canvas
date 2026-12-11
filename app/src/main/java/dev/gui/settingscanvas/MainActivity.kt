@@ -33,9 +33,10 @@ class MainActivity : ComponentActivity() {
         if (key in Config.flags || key in Config.numbers || key in Config.strings || key == "recoveryActive") {
             val next = StudioState.json(Config.snapshot(this))
             if (!skipHistory && !(key == "recoveryActive" || (key == "master" && Config.prefs(this).getBoolean("recoveryActive", false)))) history.record(next)
+            val record = !skipHistory
             worker.execute { runCatching {
                 StudioState.save(applicationContext, next, apkVersion)
-                if (!skipHistory) StudioArchive.record(applicationContext, next)
+                if (record) StudioArchive.record(applicationContext, next)
             } }
         }
     }
@@ -96,6 +97,16 @@ class MainActivity : ComponentActivity() {
                     else { changed("greetingQuotes", lines); showPage("Homepage and greeting") }
                 }
             }
+        }
+    }
+    private var categoryIconTarget = ""
+    private val pickCategoryIcon = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = categoryIconTarget
+        if (uri != null && target.isNotEmpty()) worker.execute {
+            val ok = runCatching { CategoryIcons.replaceCategory(this, target, uri) }.isSuccess
+            runOnUiThread { if (!isDestroyed) {
+                if (ok) showPage("Icons and typography") else toast("Could not replace category icon")
+            } }
         }
     }
     private val pickBannerVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -200,6 +211,7 @@ class MainActivity : ComponentActivity() {
         val openingState = StudioState.json(Config.snapshot(this))
         val upgradingLegacy = Config.prefs(this).getInt("schema", 0) >= 2
         Config.initialize(this)
+        categoryIconTarget = state?.getString("categoryIconTarget").orEmpty()
         history = StudioHistory(this)
         apkVersion = StudioState.version(this).longVersionCode
         val checkpoint = history.current
@@ -233,7 +245,7 @@ class MainActivity : ComponentActivity() {
         handleLauncherShortcut(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleLauncherShortcut(intent) }
-    override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); outState.putBoolean("pickingWallpaper", pickingWallpaper); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState: Bundle) { outState.putString("categoryIconTarget", categoryIconTarget); outState.putBoolean("pickingAvatar", pickingAvatar); outState.putBoolean("pickingWallpaper", pickingWallpaper); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun text(value: String, size: Int = 14) = TextView(this).apply { text = value; textSize = size.toFloat(); setTextColor(StudioColors(this@MainActivity).text); setPadding(0, dp(6), 0, dp(8)) }
     private fun button(parent: LinearLayout, title: String, action: () -> Unit): MaterialButton {
@@ -295,6 +307,7 @@ class MainActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         if (currentPage == "Home") {
             controls.addView(text("Studio", 48))
+            Diagnostics.startupNote(this)?.let { controls.addView(text(it, 14)) }
             recoveryDisplayed = Config.prefs(this).getBoolean("recoveryActive", false)
             if (recoveryDisplayed) {
                 controls.addView(text("Recovery mode paused customization after three consecutive Settings crashes. You can re-enable it below.", 15))
@@ -705,6 +718,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun effectImpact() {
+        val b = Config.snapshot(this)
+        val particles = if (b.flag("fxEnabled") && b.number("fxAtmosphere") > 0) b.number("fxDensity") else 0
+        val blur = if (b.number("transitionStyle") in 1..7) b.number("blurIntensity") else 0
+        val score = particles + blur + if (b.flag("videoEnabled")) 35 else 0
+        val tier = if (score > 125) "High" else if (score > 62) "Moderate" else "Light"
+        MaterialAlertDialogBuilder(this).setTitle("$tier estimated effect load")
+            .setMessage("Particles · $particles\nTransition blur · $blur%\nBanner video · ${if (b.flag("videoEnabled")) "on" else "off"}\n\nFor actual frame and CPU measurements, enable the performance sample in About.")
+            .setPositiveButton("Close", null).show()
+    }
+
+    private fun selectRomProfile() {
+        val labels = arrayOf("LineageOS", "AOSP", "Pixel", "One UI", "HyperOS")
+        val looks = arrayOf("Reference", "Stock", "Pixel Expressive", "One UI", "HyperOS")
+        MaterialAlertDialogBuilder(this).setTitle("ROM appearance profile").setItems(labels) { _, index ->
+            Presets.apply(this, looks[index])
+            if (index >= 3) {
+                StudioState.apply(this, JSONObject().put("referenceOrder", false).put("hideEmptyRows", false))
+            }
+            showPage("Advanced")
+        }.show()
+    }
+
     private fun showHistory() {
         worker.execute {
             val items = StudioArchive.entries(this)
@@ -725,6 +761,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyMode(presentation: Boolean) {
         val values = JSONObject().put("preset", "Custom").put("fxEnabled", false).put("reducedMotion", true)
+            .put("immersivePresentation", presentation)
             .put("fontScale", if (presentation) 145 else 85).put("showSubtitle", false)
             .put("cardBorder", 0).put("hideSearch", presentation).put("hideAvatar", true)
             .put("hideSummaries", true).put("showGreeting", presentation).put("enabled", presentation)
@@ -819,6 +856,7 @@ class MainActivity : ComponentActivity() {
             choice(body, "bannerStyle", "Banner source", arrayOf("Image or video", "Vector waves", "Solid color", "Gradient"))
             color(body, "bannerStartColor", "Banner first color")
             color(body, "bannerEndColor", "Banner second color")
+            color(body, "bannerWaveColor", "Vector wave color")
             slider(body, "waveOpacity", "Vector wave opacity", "%")
             slider(body, "titleMask", "Device title mask", "%")
             toggle(body, "videoEnabled", "Use looping MP4")
@@ -861,6 +899,7 @@ class MainActivity : ComponentActivity() {
             toggle(body, "bannerShadow", "Device name text shadow")
         }
         section("Cards and layout") { body ->
+            toggle(body, "tabletColumns", "Two columns on large screens")
             toggle(body, "ghostCards", "Ghost cards")
             toggle(body, "dynamicShadow", "Tinted card shadows")
             toggle(body, "focusOutline", "Keyboard focus outline")
@@ -907,6 +946,14 @@ class MainActivity : ComponentActivity() {
             body.addView(textSample, LinearLayout.LayoutParams(-1, dp(54)))
             body.addView(text("Name PNG or SVG icons after category keys, for example display.png or top_level_network.svg.", 14))
             toggle(body, "customIconPack", "Use imported icon pack")
+            button(body, "Choose an image for one category") {
+                val keys = ItemRules.homeKeys
+                MaterialAlertDialogBuilder(this).setTitle("Select a category")
+                    .setItems(keys.map(ItemRules::friendly).toTypedArray()) { _, index ->
+                        categoryIconTarget = keys[index]
+                        pickCategoryIcon.launch("image/*")
+                    }.show()
+            }
             button(body, "Import ZIP icon pack") { pickIconZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
             button(body, "Import folder of icons") { pickIconFolder.launch(null) }
             button(body, "Remove custom icon pack") {
@@ -999,9 +1046,10 @@ class MainActivity : ComponentActivity() {
         section("Effects") { body ->
             slider(body, "fxScroll", "Particles respond to scrolling", "%")
             slider(body, "fxTilt", "Title shine follows device tilt", "%")
+            choice(body, "fxNotify", "Battery full effect", arrayOf("Off", "Edge pulse"))
             addEffectsDemo(body)
             toggle(body, "fxEnabled", "Enable effects in Settings")
-            choice(body, "fxScope", "Apply to", arrayOf("Homepage", "Homepage and subpages", "Subpages only"))
+            choice(body, "fxScope", "Apply to", arrayOf("Homepage", "Homepage and subpages", "Subpages only", "Header only"))
             toggle(body, "adaptiveEffects", "Adaptive performance")
             toggle(body, "fxThirty", "Limit effects to 30 frames per second")
             body.addView(text("ATMOSPHERE", 13).apply { letterSpacing = 0.12f })
@@ -1074,6 +1122,7 @@ class MainActivity : ComponentActivity() {
             choice(body, "hapticStrength", "Haptics intensity", arrayOf("Light", "Medium", "Firm"))
             input(body, "motionExclusions", "Exclude pages from motion, e.g. wifi, bluetooth")
             choice(body, "motionCurve", "Subpage transition curve", arrayOf("Spring", "Linear", "Ease", "Bounce"))
+            slider(body, "entryStagger", "Stagger between subpage cards", " ms")
             choice(body, "entryCurve", "Page opening curve", arrayOf("Default spring", "Linear", "Ease", "Bounce"))
             choice(body, "pressCurve", "Press release curve", arrayOf("Default", "Linear", "Ease", "Bounce"))
             button(body, "Transitions by back gesture direction") { directionStyles() }
@@ -1116,6 +1165,8 @@ class MainActivity : ComponentActivity() {
         section("Advanced") { body ->
             button(body, "Minimalist mode") { applyMode(false) }
             button(body, "Presentation mode") { applyMode(true) }
+            toggle(body, "immersivePresentation", "Hide system bars in Settings")
+            button(body, "ROM appearance profile") { selectRomProfile() }
             button(body, "Quick editing controls") { quickEdit() }
             button(body, "First-time tour") { editorTour() }
             button(body, "Most changed controls") {
@@ -1140,6 +1191,7 @@ class MainActivity : ComponentActivity() {
             button(body, "Export module logs") { exportDiagnostics.launch("SettingsCanvas-Diagnostics.txt") }
             toggle(body, "diagnosticSample", "Sample Settings performance on next opening")
             button(body, "Check module and root") { firstRunChecklist() }
+            button(body, "Estimate visual impact") { effectImpact() }
             body.addView(text("1.9.0 · Diagnostics, greetings, banner media, palettes, accessibility and interaction controls", 15))
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
             body.addView(text("Settings Canvas ${StudioState.version(this).versionName}", 26))

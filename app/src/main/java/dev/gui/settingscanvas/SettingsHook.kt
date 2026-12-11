@@ -232,6 +232,20 @@ class SettingsHook : IXposedHookLoadPackage {
         private var recoveryChecked = false
         private val sample = Diagnostics.Sample(activity, io)
         private var missingLayout = false
+        private var hiddenSystemBars = 0
+        private var presentationActive = false
+        private fun presentation(show: Boolean) {
+            if (show == presentationActive) return
+            val controller = activity.window.insetsController ?: return
+            val insets = root.rootWindowInsets
+            val status = WindowInsets.Type.statusBars()
+            val nav = WindowInsets.Type.navigationBars()
+            if (show) {
+                hiddenSystemBars = (if (insets?.isVisible(status) == true) status else 0) or (if (insets?.isVisible(nav) == true) nav else 0)
+                controller.hide(status or nav)
+            } else if (hiddenSystemBars != 0) controller.show(hiddenSystemBars)
+            presentationActive = show
+        }
         private var receiverAttached = false
         private var lastPageColor: Int? = null
         private val minute = object : Runnable {
@@ -274,6 +288,34 @@ class SettingsHook : IXposedHookLoadPackage {
         private var wallpaperSurface: Drawable? = null
         private var wallpaperSignature = ""
         private var motionList: ViewGroup? = null
+        private var columnsHost: ViewGroup? = null
+        private var originalManager: Any? = null
+
+        private fun restoreColumns() {
+            val list = columnsHost ?: return
+            val original = originalManager
+            columnsHost = null
+            originalManager = null
+            if (original != null) runCatching { XposedHelpers.callMethod(list, "setLayoutManager", original) }
+        }
+
+        private fun tabletColumns(list: ViewGroup): Boolean {
+            if (!config.flag("tabletColumns") || activity.resources.configuration.smallestScreenWidthDp < 600) {
+                restoreColumns()
+                return false
+            }
+            if (columnsHost === list) return true
+            restoreColumns()
+            return runCatching {
+                val old = XposedHelpers.callMethod(list, "getLayoutManager") ?: return@runCatching false
+                val clazz = XposedHelpers.findClass("androidx.recyclerview.widget.GridLayoutManager", list.javaClass.classLoader)
+                val grid = XposedHelpers.newInstance(clazz, activity, 2)
+                XposedHelpers.callMethod(list, "setLayoutManager", grid)
+                columnsHost = list
+                originalManager = old
+                true
+            }.getOrDefault(false)
+        }
         private val touchListeners = WeakHashMap<View, View.OnTouchListener?>()
         private val visibility = WeakHashMap<View, Int>()
         private val backgrounds = WeakHashMap<View, Drawable?>()
@@ -405,6 +447,7 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         private fun applyLayout() {
             if (closed || !config.flag("master")) return
+            presentation(config.flag("immersivePresentation") && resumed)
             val custom = config.flag("customHomepage") && ensureHeader()
             if (!custom && config.flag("customHomepage") && !missingLayout && root.isLaidOut) {
                 missingLayout = true
@@ -447,7 +490,7 @@ class SettingsHook : IXposedHookLoadPackage {
             val p = Palette(activity, config)
             val canvas = find("settings_homepage_container")
             val bitmap = wallpaper?.takeIf { config.flag("wallpaperEnabled") && !config.flag("highContrast") }
-            val showField = config.flag("fxEnabled") && config.number("fxAtmosphere") != 0 && config.number("fxScope") != 2
+            val showField = config.flag("fxEnabled") && config.number("fxAtmosphere") != 0 && config.number("fxScope") in 0..1
             if (canvas != null && (bitmap != null || showField)) {
                 if (!backgrounds.containsKey(canvas)) backgrounds[canvas] = canvas.background
                 val signature = "${bitmap != null}:${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}:" +
@@ -551,6 +594,8 @@ class SettingsHook : IXposedHookLoadPackage {
             val adapter = adapter(list) ?: return
             val count = runCatching { XposedHelpers.callMethod(adapter, "getItemCount") as Int }.getOrDefault(0)
             if (runCatching { XposedHelpers.callMethod(list, "isComputingLayout") as Boolean }.getOrDefault(true)) { scheduleRows(); return }
+            val grid = tabletColumns(list)
+            val style = if (grid) Bundle(config).apply { putBoolean("groupCards", false) } else config
             reorder(adapter, count)
             if (orderedRevision == revision && runCatching { XposedHelpers.callMethod(list, "hasPendingAdapterUpdates") as Boolean }.getOrDefault(false)) { scheduleRows(); return }
             val margin = activity.dp(config.number("cardMargin"))
@@ -586,7 +631,7 @@ class SettingsHook : IXposedHookLoadPackage {
                 val next = contentPositions.firstOrNull { it > pos }
                 val first = !config.flag("groupCards") || previous == null || RowStyler.group(items[previous].key) != group
                 val last = !config.flag("groupCards") || next == null || RowStyler.group(items[next].key) != group
-                styler.apply(row, item.key, first, last, config, revision, previous == null)
+                styler.apply(row, item.key, first, last, style, revision, previous == null)
                 if ((config.flag("pressMotion") || config.flag("categoryHaptics") || config.flag("interactionSound")) && !touchListeners.containsKey(row)) runCatching {
                     val listenerInfo = XposedHelpers.callMethod(row, "getListenerInfo")
                     val native = XposedHelpers.getObjectField(listenerInfo, "mOnTouchListener") as? View.OnTouchListener
@@ -615,6 +660,7 @@ class SettingsHook : IXposedHookLoadPackage {
             homeMotion.active(active)
             header?.updatePlayback(active)
             main.removeCallbacks(minute)
+            presentation(active && config.flag("master") && config.flag("immersivePresentation"))
             if (active) {
                 main.post(minute)
                 if (config.flag("diagnosticSample")) sample.start()
@@ -641,6 +687,8 @@ class SettingsHook : IXposedHookLoadPackage {
             scrollBehavior = null; behaviorSaved = false
         }
         private fun restore() {
+            presentation(false)
+            restoreColumns()
             effects.clearBackdrop()
             styler.clear()
             homeMotion.active(false)
@@ -661,6 +709,8 @@ class SettingsHook : IXposedHookLoadPackage {
             orderedRevision = -1
         }
         fun close() {
+            presentation(false)
+            restoreColumns()
             closed = true
             main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask); main.removeCallbacks(minute)
             sample.stop()

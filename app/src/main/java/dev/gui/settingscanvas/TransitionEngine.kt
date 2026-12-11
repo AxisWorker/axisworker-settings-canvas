@@ -14,7 +14,7 @@ import java.lang.ref.WeakReference
 
 internal enum class TransitionStyle(val label: String) {
     NONE("None"), CHATGPT_PROGRESSIVE("Progressive slide"), HYPEROS_DEPTH("HyperOS depth"),
-    VERTICAL_CURTAIN("Vertical curtain"), RADIAL_TOUCH_FOCUS("Radial touch focus"), TOUCH_ZOOM("Zoom from touch")
+    VERTICAL_CURTAIN("Vertical curtain"), RADIAL_TOUCH_FOCUS("Radial touch focus"), TOUCH_ZOOM("Zoom from touch"), SIDE_CURTAIN("Side curtain"), EDGE_BLUR("Edge blur"), SCALE_ONLY("Scale only")
 }
 
 internal data class TransitionOptions(
@@ -41,6 +41,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
     private val scaleY = view.scaleY
     private val originalOutline = view.outlineProvider
     private val originalClip = view.clipToOutline
+    private val originalClipBounds = view.clipBounds
     private val density = view.resources.displayMetrics.density
     private var round = 0f
     private var shader: ProgressiveBlurShader? = null
@@ -79,6 +80,17 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
                 view.translationX = originalX + travel * (touch.x - 0.5f) * width * 0.12f
                 view.translationY = originalY + travel * (touch.y - 0.5f) * height * 0.12f
             }
+            TransitionStyle.SIDE_CURTAIN -> {
+                val length = (width * p).toInt().coerceIn(0, view.width)
+                view.clipBounds = if (direction > 0) android.graphics.Rect(length, 0, view.width, view.height)
+                    else android.graphics.Rect(0, 0, view.width - length, view.height)
+            }
+            TransitionStyle.EDGE_BLUR -> view.translationX = originalX + travel * direction * width * if (outgoing) -0.045f else 0.18f
+            TransitionStyle.SCALE_ONLY -> {
+                val size = 1f - p * if (outgoing) 0.08f else 0.18f
+                view.scaleX = scaleX * size
+                view.scaleY = scaleY * size
+            }
             TransitionStyle.TOUCH_ZOOM -> {
                 view.pivotX = touch.x * width
                 view.pivotY = touch.y * height
@@ -93,7 +105,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
             }
             TransitionStyle.NONE -> Unit
         }
-        if (options.style != TransitionStyle.TOUCH_ZOOM && (outgoing || options.style == TransitionStyle.RADIAL_TOUCH_FOCUS)) {
+        if (options.style != TransitionStyle.TOUCH_ZOOM && options.style != TransitionStyle.SCALE_ONLY && (outgoing || options.style == TransitionStyle.RADIAL_TOUCH_FOCUS)) {
             val shrink = p * if (depth) 0.08f else 0.035f
             view.scaleX = scaleX * (1f - shrink)
             view.scaleY = scaleY * (1f - shrink)
@@ -110,7 +122,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
             scrim.setBounds(0, 0, view.width, view.height)
             scrim.color = Color.argb((48 * p).toInt(), 0, 0, 0)
         }
-        val radius = options.radius * when (budget.tier(options.adaptive)) { 4 -> 0f; 3 -> 0.25f; 2 -> 0.5f; 1 -> 0.75f; else -> 1f }
+        val radius = (if (options.style == TransitionStyle.SCALE_ONLY) 0f else options.radius) * when (budget.tier(options.adaptive)) { 4 -> 0f; 3 -> 0.25f; 2 -> 0.5f; 1 -> 0.75f; else -> 1f }
         if (Build.VERSION.SDK_INT >= 35 && !shaderFailed && view.isHardwareAccelerated) {
             if (p <= 0.005f || radius == 0f) clearBlur(view)
             else if (width > 0f && height > 0f) {
@@ -172,6 +184,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
         cancelSpring()
         val view = target.get() ?: return
         clearBlur(view)
+        if (options.style == TransitionStyle.SIDE_CURTAIN) view.clipBounds = originalClipBounds
         view.pivotX = originalPivotX
         view.pivotY = originalPivotY
         view.translationX = originalX

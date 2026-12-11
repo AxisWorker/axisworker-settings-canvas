@@ -37,6 +37,11 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private val budget = PerformanceBudget(host.context)
     private var loadTier = 0
     private var scrollOffset: Int? = null
+    private var chargeFull = false
+    private var lastBatteryCheck = 0L
+    private var batteryPulse = -10f
+    private var headerArea: View? = null
+    private val charge = host.context.getSystemService(android.os.BatteryManager::class.java)
     private var scrollForce = 0f
     private var scrollPhase = 0f
     private var tilt = 0f
@@ -113,6 +118,17 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             runCatching {
                 host.getLocationOnScreen(origin)
                 if (fieldSurface == null) drawField(canvas, true, host.width, host.height)
+                val pulseAge = clock - batteryPulse
+                if (pulseAge in 0f..1.1f && config.number("fxNotify") == 1) {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 3f * density
+                    paint.color = ink("fxCardColor", 0xFFA0C4FF.toInt())
+                    paint.alpha = ((1f - pulseAge / 1.1f) * 125).toInt()
+                    if (config.number("fxScope") == 3) {
+                        headerArea?.let { if (place(it, target)) canvas.drawRoundRect(target, 12f * density, 12f * density, paint) }
+                    } else canvas.drawRect(2f, 2f, host.width - 2f, host.height - 2f, paint)
+                    paint.style = Paint.Style.FILL
+                }
             }
         }
         override fun setAlpha(alpha: Int) {}
@@ -142,8 +158,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private fun eligible(): Boolean {
         val scope = config.number("fxScope")
         return started && config.flag("master") && config.flag("fxEnabled") && Motion.allowed(host.context, config) &&
-            (if (isHome) scope != 2 else scope != 0) &&
-            (config.number("fxAtmosphere") != 0 || config.number("fxTitles") != 0 || config.number("fxCards") != 0)
+            (if (isHome) scope != 2 else scope in 1..2) &&
+            (config.number("fxAtmosphere") != 0 || config.number("fxTitles") != 0 || config.number("fxCards") != 0 || config.number("fxNotify") != 0)
     }
 
     private fun frame() {
@@ -166,9 +182,15 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             scrollPhase += scrollForce * step * config.number("fxScroll") / 14f
             scrollForce *= 0.88f
         }
+        if (config.number("fxNotify") != 0 && now - lastBatteryCheck >= 2000) {
+            val full = charge?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) == 100
+            if (full && !chargeFull && lastBatteryCheck != 0L) batteryPulse = clock
+            chargeFull = full
+            lastBatteryCheck = now
+        }
         sensors(config.number("fxTilt") > 0 && config.number("fxTitles") > 0)
         lastFrame = now
-        val useAtmosphereOverlay = config.number("fxAtmosphere") != 0 && fieldSurface == null
+        val useAtmosphereOverlay = (config.number("fxAtmosphere") != 0 && fieldSurface == null) || config.number("fxNotify") != 0
         if (useAtmosphereOverlay != installed) {
             if (useAtmosphereOverlay) host.overlay.add(artwork) else host.overlay.remove(artwork)
             installed = useAtmosphereOverlay
@@ -203,6 +225,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
 
     private fun scan() {
         val rows = LinkedHashSet<View>(20)
+        headerArea = host.findViewWithTag("settings_canvas_home_header")
         val cardsEnabled = config.number("fxCards") != 0
         keepClear.clear()
         val titles = linkedSetOf<TextView>()
@@ -227,7 +250,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             }
             if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i), currentRow, inToolbar)
         }
-        visit(host, null, false)
+        val scope = config.number("fxScope")
+        if (scope == 3) headerArea?.let { visit(it, null, false) } else visit(host, null, false)
         syncCardEdges(rows)
         val it = headings.entries.iterator()
         while (it.hasNext()) {
@@ -273,7 +297,9 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         val alpha = config.number("fxOpacity") * 255 / 100
         val travel = (clock + scrollPhase) * speed()
         val direction = when (config.number("fxDirection")) { 1 -> -1f; 2 -> 0f; else -> 1f }
+        if (config.number("fxScope") == 3 && headerArea?.let { place(it, target) } != true) return
         canvas.save()
+        if (config.number("fxScope") == 3) canvas.clipRect(target)
         if (protectContent) for (view in keepClear) if (place(view, target)) canvas.clipOutRect(target)
         for (i in 0 until minOf(particles.size, config.number("fxDensity"), when (loadTier) { 4 -> 12; 3 -> 22; 2 -> 36; 1 -> 65; else -> 96 })) {
             val p = particles[i]
@@ -515,6 +541,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         if (installed) { host.overlay.remove(artwork); installed = false }
         fieldSurface?.invalidateSelf()
         sensors(false)
+        headerArea = null
+        lastBatteryCheck = 0L
         scrollOffset = null
         scrollForce = 0f
         clearInk()

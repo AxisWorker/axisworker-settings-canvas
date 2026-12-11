@@ -31,6 +31,7 @@ class HomeHeader(c: Context) : LinearLayout(c) {
         tick?.let(::removeCallbacks)
         removeAllViews()
         val p = Palette(context, b)
+        setBackgroundColor(if (b.flag("fixedHeader")) p.page else Color.TRANSPARENT)
         val margin = context.dp(b.number("margin"))
         setPadding(margin, context.dp(b.number("topSpace")), margin, 0)
         fun label(text: String, size: Int, color: Int, bold: Boolean = false) = TextView(context).apply {

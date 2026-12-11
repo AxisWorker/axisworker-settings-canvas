@@ -31,14 +31,14 @@ internal object CanvasPack {
     private const val SETTINGS = "appearance.json"
     private const val MAX_SETTINGS = 262_144
     private const val MAX_IMAGE = 32 * 1024 * 1024
-    private const val MAX_PACK = 156 * 1024 * 1024
+    private const val MAX_PACK = 176 * 1024 * 1024
     private const val QR_PREFIX = "SC18:"
 
     fun section(key: String): Section = when {
         key.startsWith("fx") || key.startsWith("motion") || key.startsWith("spring") || key.startsWith("transition") ||
             key.startsWith("scroll") || key.startsWith("studio") || key.startsWith("settingsPageMotion") ||
             key.startsWith("settingsScroll") || key.startsWith("idle") || key in setOf("blurIntensity", "enablePredictiveBack",
-                "adaptiveEffects", "entryCurve", "pressCurve", "particleTouch", "respectPowerSaver", "pressMotion", "pageMotion", "motionExclusions", "gestureTransitions") -> Section.EFFECTS
+                "adaptiveEffects", "reducedMotion", "hapticSync", "hapticStrength", "transitionHaptics", "entryStagger", "entryCurve", "pressCurve", "particleTouch", "respectPowerSaver", "pressMotion", "pageMotion", "motionExclusions", "gestureTransitions") -> Section.EFFECTS
         key.startsWith("wallpaper") || key.endsWith("Color") && !key.startsWith("icon") ||
             key in setOf("useCustomColors", "followSystem", "highContrast") -> Section.COLORS
         key.startsWith("banner") || key.startsWith("avatar") || key.startsWith("rotation") || key == "videoEnabled" || key == "waveOpacity" || key == "titleMask" || key.startsWith("focus") ||

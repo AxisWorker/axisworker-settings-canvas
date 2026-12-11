@@ -14,8 +14,8 @@ object Config {
     val ICONS = Uri.parse("content://$AUTHORITY/icons")
     val VIDEO = Uri.parse("content://$AUTHORITY/video")
     val flags = linkedMapOf(
-        "master" to true, "fixedHeader" to false, "avatarPulse" to false, "videoEnabled" to false, "ghostCards" to false,
-        "reducedMotion" to false, "debugLayout" to false, "diagnosticSample" to false,
+        "master" to true, "fixedHeader" to false, "tabletColumns" to false, "avatarPulse" to false, "videoEnabled" to false, "ghostCards" to false,
+        "reducedMotion" to false, "immersivePresentation" to false, "debugLayout" to false, "diagnosticSample" to false,
         "categoryHaptics" to false, "transitionHaptics" to false, "hapticSync" to false, "interactionSound" to false,
         "focusOutline" to false, "showEditorTips" to true, "grayscale" to false,
         "dynamicShadow" to false, "showFirstVisitGreeting" to false, "adaptiveEffects" to true, "customIconPack" to false, "highContrast" to false, "customHomepage" to true, "enabled" to true,
@@ -53,7 +53,7 @@ object Config {
         "idleSpeed" to Number(45, 10, 100), "idleDelay" to Number(2, 0, 15),
         "iconPalette" to Number(0, 0, 3), "wallpaperDim" to Number(34, 0, 90),
         "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
-        "transitionStyle" to Number(0, 0, 5), "blurIntensity" to Number(65, 0, 100),
+        "transitionStyle" to Number(0, 0, 8), "blurIntensity" to Number(65, 0, 100),
         "springStiffness" to Number(380, 150, 800), "springDamping" to Number(82, 50, 100),
         "headerClock" to Number(0, 0, 3), "quoteMode" to Number(0, 0, 2),
         "bannerRotation" to Number(0, 0, 2), "rotationHours" to Number(4, 1, 24),
@@ -62,13 +62,13 @@ object Config {
         "titleCase" to Number(0, 0, 2), "warmOverlay" to Number(0, 0, 35), "paletteSchedule" to Number(0, 0, 2),
         "paletteStart" to Number(18, 0, 23), "paletteEnd" to Number(6, 0, 23),
         "avatarBorder" to Number(0, 0, 7), "fxScroll" to Number(0, 0, 100), "fxTilt" to Number(0, 0, 100),
-        "fxNotify" to Number(0, 0, 2), "entryStagger" to Number(0, 0, 75), "hapticStrength" to Number(1, 0, 2),
+        "fxNotify" to Number(0, 0, 1), "entryStagger" to Number(0, 0, 75), "hapticStrength" to Number(1, 0, 2),
         "motionCurve" to Number(0, 0, 3), "entryCurve" to Number(0, 0, 3), "pressCurve" to Number(0, 0, 3), "particleTouch" to Number(0, 0, 2),
         "bannerBrightness" to Number(0, -60, 60), "bannerContrast" to Number(100, 40, 180),
         "bannerSaturation" to Number(100, 0, 180), "bannerBlur" to Number(0, 0, 12), "bannerSepia" to Number(0, 0, 100),
         "wallpaperBrightness" to Number(0, -60, 60), "wallpaperContrast" to Number(100, 40, 180),
         "wallpaperSaturation" to Number(100, 0, 180), "wallpaperBlur" to Number(0, 0, 12), "wallpaperSepia" to Number(0, 0, 100),
-        "fxScope" to Number(1, 0, 2), "fxAtmosphere" to Number(1, 0, 13),
+        "fxScope" to Number(1, 0, 3), "fxAtmosphere" to Number(1, 0, 13),
         "fxTitles" to Number(1, 0, 4), "fxCards" to Number(1, 0, 4),
         "fxDensity" to Number(36, 8, 96), "fxSpeed" to Number(35, 5, 100),
         "fxSize" to Number(2, 1, 10), "fxDrift" to Number(9, 0, 36),
@@ -81,7 +81,7 @@ object Config {
     )
     val strings = linkedMapOf(
         "greetingQuotes" to "", "greetingEvents" to "", "firstVisitGreeting" to "Welcome back, {name}",
-        "avatarBorderColor" to "#FFFFFF", "bannerStartColor" to "#123665", "bannerEndColor" to "#062452",
+        "avatarBorderColor" to "#FFFFFF", "bannerStartColor" to "#123665", "bannerEndColor" to "#062452", "bannerWaveColor" to "#4DCEFF",
         "sunsetCity" to "", "searchAliases" to "{}", "renamedPalette" to "{}",
         "itemRules" to "{}", "categoryCards" to "{}", "homepageOrder" to "[]",
         "motionExclusions" to "", "gestureTransitions" to "{}",

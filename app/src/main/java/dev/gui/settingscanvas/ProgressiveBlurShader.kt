@@ -29,6 +29,12 @@ internal class ProgressiveBlurShader {
             } else if (uMode == 4) {
                 float distanceFromTouch = length((p - uTouchPos) / max(uResolution.x, uResolution.y));
                 amount *= smoothstep(0.36 * (1.0 - uProgress), 1.10 - 0.65 * uProgress, distanceFromTouch);
+            } else if (uMode == 6) {
+                float movingEdge = uProgress;
+                amount *= 1.0 - smoothstep(0.015, 0.14, abs(uv.x - movingEdge));
+            } else if (uMode == 7) {
+                float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                amount *= 1.0 - smoothstep(0.035, 0.19, edge);
             }
             float r = uMaxRadius * amount;
             half4 center = readPixel(p);

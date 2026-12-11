@@ -101,6 +101,40 @@ internal object CategoryIcons {
         } finally { staged.delete() }
     }
 
+    fun replaceCategory(c: Context, key: String, uri: Uri) {
+        require(key in ItemRules.homeKeys)
+        val target = File(c.filesDir, "category-icons.zip")
+        val existing = if (target.isFile) entries(target.inputStream(), false).toMutableMap() else linkedMapOf()
+        val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.contentResolver, uri)) { decoder, info, _ ->
+            val ratio = minOf(1f, 192f / maxOf(info.size.width, info.size.height))
+            decoder.setTargetSize((info.size.width * ratio).toInt().coerceAtLeast(1), (info.size.height * ratio).toInt().coerceAtLeast(1))
+            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        val name = "$key.png"
+        val bytes = java.io.ByteArrayOutputStream().use { output ->
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        bitmap.recycle()
+        inspect(name, bytes)
+        existing.remove(key + ".svg")
+        existing[name] = bytes
+        val staged = File.createTempFile("icons-", ".zip", c.filesDir)
+        try {
+            ZipOutputStream(staged.outputStream()).use { zip ->
+                existing.forEach { (entry, contents) ->
+                    zip.putNextEntry(ZipEntry(entry))
+                    zip.write(contents)
+                    zip.closeEntry()
+                }
+            }
+            validate(staged)
+            check(staged.renameTo(target))
+            Config.prefs(c).edit().putLong("iconsVersion", System.currentTimeMillis()).putBoolean("customIconPack", true).apply()
+            Config.notify(c)
+        } finally { staged.delete() }
+    }
+
     @Synchronized
     fun icon(c: Context, key: String, version: Long): Drawable? {
         if (version <= 0 || key.isBlank()) return null

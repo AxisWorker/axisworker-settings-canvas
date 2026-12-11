@@ -93,7 +93,7 @@ class RowStyler {
         val p = Palette(c, b)
         remember(row)
         val cardStyle = ItemRules.json(b, "categoryCards").optInt(key)
-        if ((b.flag("cards") || cardStyle != 0) && cardStyle != 4) {
+        if ((b.flag("cards") || cardStyle != 0) && cardStyle != 4 && cardStyle != 7) {
             val radius = c.dp(b.number("cardRadius")).toFloat()
             val inner = if (b.flag("groupCards")) c.dp(3).toFloat() else radius
             val top = if (!b.flag("groupCards") || first) radius else inner
@@ -115,15 +115,32 @@ class RowStyler {
                     ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(p.accent, if (b.number("cardBorder") > 0) p.outline else Color.TRANSPARENT)))
                 else if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }
-            row.background = RippleDrawable(ColorStateList.valueOf(if (b.flag("ghostCards")) (p.accent and 0xFFFFFF) or 0x55000000 else 0x33888888), bg, null)
-            if (b.flag("dynamicShadow")) {
+            val fill: Drawable = if (cardStyle == 5) {
+                bg.setStroke(c.dp(1), p.outline)
+                val inset = c.dp(4)
+                val layer = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+                        .map { (it - inset).coerceAtLeast(0f) }.toFloatArray()
+                    setStroke(c.dp(1), p.outline)
+                }
+                android.graphics.drawable.LayerDrawable(arrayOf(bg, layer)).apply {
+                    paddingMode = android.graphics.drawable.LayerDrawable.PADDING_MODE_STACK
+                    setLayerInset(1, inset, inset, inset, inset)
+                }
+            } else bg
+            row.background = RippleDrawable(ColorStateList.valueOf(if (b.flag("ghostCards")) (p.accent and 0xFFFFFF) or 0x55000000 else 0x33888888), fill, null)
+            if (b.flag("dynamicShadow") || cardStyle == 6) {
                 row.elevation = c.dp(5).toFloat()
                 row.outlineSpotShadowColor = p.accent
             }
             row.clipToOutline = true
             row.foreground = null
-        } else if (cardStyle == 4) {
+        } else if (cardStyle == 4 || cardStyle == 7) {
             row.touchBackground(shape(Color.TRANSPARENT, 0f))
+            if (cardStyle == 7) row.foreground = android.graphics.drawable.LayerDrawable(
+                arrayOf(android.graphics.drawable.ColorDrawable(p.outline))
+            ).apply { setLayerHeight(0, c.dp(1)); setLayerGravity(0, android.view.Gravity.BOTTOM or android.view.Gravity.FILL_HORIZONTAL) }
             row.clipToOutline = false
         }
         row.minimumHeight = c.dp(b.number("rowHeight"))

@@ -44,6 +44,17 @@ internal object Diagnostics {
 
     private fun Sequence<String>.takeLastLines(count: Int) = toList().takeLast(count)
 
+    fun startupNote(c: Context): String? {
+        val settings = runCatching { c.packageManager.getPackageInfo("com.android.settings", 0) }.getOrNull()
+        val p = c.getSharedPreferences("diagnostics", 0)
+        return when {
+            settings == null -> "Android Settings package unavailable. Homepage hooks cannot start."
+            Build.VERSION.SDK_INT != 35 -> "Android ${Build.VERSION.RELEASE} is experimental. Header, effects and navigation may vary by ROM."
+            p.getLong("missing_header", 0) > p.getLong("homepage", 0) -> "This ROM exposed a different homepage layout. The custom header may be unavailable."
+            else -> null
+        }
+    }
+
     fun report(c: Context): String = buildString {
         val p = c.getSharedPreferences("diagnostics", 0)
         val version = StudioState.version(c)
@@ -52,6 +63,7 @@ internal object Diagnostics {
         }.getOrNull()
         appendLine("Settings Canvas ${version.versionName} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Device · ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("ROM display build · ${Build.DISPLAY}")
         appendLine("Settings package · " + if (settings == null) "not detected" else "${settings.versionName ?: "unknown"} (${settings.longVersionCode})")
         val format = DateFormat.getDateTimeInstance()
         fun status(label: String, key: String) {

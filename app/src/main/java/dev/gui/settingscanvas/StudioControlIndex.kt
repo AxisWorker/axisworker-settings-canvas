@@ -233,6 +233,13 @@ internal object StudioControlIndex {
         "About" to "Export module logs",
         "About" to "Sample Settings performance on next opening",
         "About" to "Check module and root",
-        "Saved presets" to "Appearance history"
+        "Saved presets" to "Appearance history",
+        "Banner and image quality" to "Vector wave color",
+        "Icons and typography" to "Choose an image for one category",
+        "Effects" to "Battery full effect",
+        "Motion and playback" to "Stagger between subpage cards",
+        "Advanced" to "Hide system bars in Settings",
+        "Advanced" to "ROM appearance profile",
+        "About" to "Estimate visual impact"
     )
 }

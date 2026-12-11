@@ -278,13 +278,38 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         state.transition = front
         state.background = behind
         val owner = WeakReference(page)
-        config?.let { if (it.flag("transitionHaptics")) VisualExtras.haptic(view, it) }
+        config?.let {
+            if (it.flag("transitionHaptics")) VisualExtras.haptic(view, it)
+            stagger(view, it.number("entryStagger"))
+        }
         front.spring(1f, 0f, frame = { amount ->
             front.drive(amount, layered = behind != null)
             behind?.drive(((0.94f - amount) / 0.94f).coerceIn(0f, 1f) * 0.92f, outgoing = true)
         }) {
             config?.let { if (it.flag("hapticSync") && view.isAttachedToWindow) VisualExtras.haptic(view, it) }
             owner.get()?.let(::clearAnimation)
+        }
+    }
+
+    private fun stagger(root: View, delay: Int) {
+        if (delay == 0) return
+        var scanned = 0
+        fun find(view: View): ViewGroup? {
+            if (++scanned > 200 || view !is ViewGroup || !view.isShown) return null
+            if (view.javaClass.name.contains("RecyclerView") || view is android.widget.AbsListView) return view
+            for (i in 0 until view.childCount) find(view.getChildAt(i))?.let { return it }
+            return null
+        }
+        val list = find(root) ?: return
+        for (index in 0 until minOf(list.childCount, 8)) {
+            list.getChildAt(index).startAnimation(android.view.animation.TranslateAnimation(0f, 0f, root.context.dp(8).toFloat(), 0f).apply {
+                startOffset = index * delay.toLong()
+                duration = 200
+                isFillEnabled = true
+                fillBefore = true
+                fillAfter = false
+                interpolator = android.view.animation.DecelerateInterpolator()
+            })
         }
     }
 

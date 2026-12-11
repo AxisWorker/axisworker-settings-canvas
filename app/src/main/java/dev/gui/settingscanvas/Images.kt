@@ -43,9 +43,46 @@ object Images {
     }
     fun load(c: Context, avatar: Boolean, width: Int, height: Int, config: Bundle): Drawable? {
         return runCatching {
-            decodeSource(ImageDecoder.createSource(c.contentResolver, if (avatar) Config.AVATAR else Config.IMAGE), width, height, config, avatar)
+            val version = config.getLong(if (avatar) "avatarVersion" else "imageVersion")
+            val rotation = if (avatar) 0 else RotatingBanner.slot(config)
+            val rotationVersion = if (avatar) 0L else config.getLong("rotationVersion")
+            val store = if (version > 0 || rotationVersion > 0 && rotation > 0) {
+                cachedPath(c, listOf(avatar, version, rotation, rotationVersion, width, height, config.number("focusX"),
+                    config.number("focusY"), config.number("zoom"), config.number("imageQuality")).joinToString(":"))
+            } else null
+            if (store?.isFile == true) {
+                val bitmap = android.graphics.BitmapFactory.decodeFile(store.absolutePath)
+                if (bitmap != null) {
+                    store.setLastModified(System.currentTimeMillis())
+                    bitmap.density = Bitmap.DENSITY_NONE
+                    return@runCatching BitmapDrawable(c.resources, bitmap).apply { isFilterBitmap = true }
+                }
+                store.delete()
+            }
+            val image = decodeSource(ImageDecoder.createSource(c.contentResolver, if (avatar) Config.AVATAR else Config.IMAGE), width, height, config, avatar)
+            if (store != null && image is BitmapDrawable) runCatching { cache(store, image.bitmap) }
+            image
         }.getOrNull()
     }
+
+    private fun cachedPath(c: Context, identity: String): File {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+        val name = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE).trimEnd('=')
+        return File(File(c.cacheDir, "canvas-resized"), "$name.webp")
+    }
+
+    @Synchronized private fun cache(target: File, bitmap: Bitmap) {
+        val parent = requireNotNull(target.parentFile)
+        if (!parent.exists()) check(parent.mkdirs())
+        val pending = File.createTempFile("image-", ".pending", parent)
+        try {
+            pending.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 75, it)) }
+            if (pending.length() <= 4 * 1024 * 1024) check(pending.renameTo(target))
+            parent.listFiles()?.filter { it.extension == "webp" }?.sortedByDescending { it.lastModified() }
+                ?.drop(5)?.forEach { it.delete() }
+        } finally { pending.delete() }
+    }
+
     fun wallpaper(context: Context): Bitmap? = runCatching {
         val source = ImageDecoder.createSource(context.contentResolver, Config.WALLPAPER)
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->

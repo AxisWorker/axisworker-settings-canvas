@@ -60,7 +60,7 @@ internal object VisualExtras {
         return when (b.number("bannerStyle")) {
             2 -> android.graphics.drawable.ColorDrawable(a)
             3 -> GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a, z))
-            1 -> Waves(palette.accent, a, b.number("waveOpacity"), a, z)
+            1 -> Waves(palette.accent, color(b, "bannerWaveColor", a), b.number("waveOpacity"), a, z)
             else -> Waves(palette.accent)
         }
     }
