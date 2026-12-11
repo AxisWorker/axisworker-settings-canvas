@@ -361,12 +361,12 @@ class MainActivity : ComponentActivity() {
         section("About") { body ->
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
             body.addView(text("Settings Canvas 1.2.0", 26))
-            body.addView(text("Built for Vector and Android 15 Settings.
+            body.addView(text("""Built for Vector and Android 15 Settings.
 Kotlin · Native Android Views · Xposed API 82
 
 Appearance presets are inspired styles, not ports of another operating system. Your ROM supplies the actual Settings features.
 
-Changes save live. The header scrolls away with the page.", 15))
+Changes save live. The header scrolls away with the page.""", 15))
             button(body, "Source code") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/AxisWorker/axisworker-settings-canvas"))) }
         }
         section("Saved presets") { body ->

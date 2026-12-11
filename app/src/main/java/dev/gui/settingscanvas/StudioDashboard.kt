@@ -113,7 +113,7 @@ class StudioDashboard(private val c: Context, private val open: (String) -> Unit
         val home = tile("Homepage", "Greeting, subtitle, search and your device banner", "Homepage and greeting", "home", true, 0xFFD9DCF2.toInt(), 0xFF141520.toInt())
         parent.addView(home, LinearLayout.LayoutParams(-1, c.dp(196)).apply { bottomMargin = c.dp(12) })
         fun pair(first: View, second: View) {
-            val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; baselineAligned = false }
+            val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
             row.addView(first, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = c.dp(6) })
             row.addView(second, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = c.dp(6) })
             parent.addView(row, LinearLayout.LayoutParams(-1, c.dp(184)).apply { bottomMargin = c.dp(12) }); rows.add(row)
