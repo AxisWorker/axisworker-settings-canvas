@@ -25,7 +25,10 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private val target = RectF()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val matrix = Matrix()
-    private val rows = ArrayList<View>(20)
+    private val cardEdges = LinkedHashMap<View, CardEdge>()
+    private var nextCardPhase = 0
+    private var scrollObserver: android.view.ViewTreeObserver? = null
+    private val scrollChanged = android.view.ViewTreeObserver.OnScrollChangedListener { nextScan = 0L }
     private val headings = LinkedHashMap<TextView, TitleInk>()
     private val keepClear = ArrayList<View>(40)
     private val density = host.resources.displayMetrics.density
@@ -57,7 +60,6 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             runCatching {
                 host.getLocationOnScreen(origin)
                 if (fieldSurface == null) drawField(canvas, true, host.width, host.height)
-                drawCards(canvas)
             }
         }
         override fun setAlpha(alpha: Int) {}
@@ -101,10 +103,28 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         val fps = if (config.flag("fxThirty")) 33L else 16L
         if (lastFrame != 0L) clock += (now - lastFrame).coerceAtMost(85L) / 1000f
         lastFrame = now
-        if (!installed) { host.overlay.add(artwork); installed = true }
+        val useAtmosphereOverlay = config.number("fxAtmosphere") != 0 && fieldSurface == null
+        if (useAtmosphereOverlay != installed) {
+            if (useAtmosphereOverlay) host.overlay.add(artwork) else host.overlay.remove(artwork)
+            installed = useAtmosphereOverlay
+        }
+        if (scrollObserver == null && config.number("fxCards") != 0) {
+            host.viewTreeObserver.takeIf { it.isAlive }?.let { observer ->
+                observer.addOnScrollChangedListener(scrollChanged)
+                scrollObserver = observer
+            }
+        } else if (config.number("fxCards") == 0) {
+            stopWatchingScroll()
+        }
         if (now >= nextScan) { scan(); nextScan = now + 180L }
-        artwork.setBounds(0, 0, host.width, host.height)
-        artwork.invalidateSelf()
+        if (installed) {
+            artwork.setBounds(0, 0, host.width, host.height)
+            artwork.invalidateSelf()
+        }
+        for ((row, edge) in cardEdges) {
+            edge.setBounds(0, 0, row.width, row.height)
+            edge.invalidateSelf()
+        }
         fieldSurface?.invalidateSelf()
         for ((view, ink) in headings) {
             if (view.paint.shader !== ink.shader) continue
@@ -117,7 +137,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     }
 
     private fun scan() {
-        rows.clear()
+        val rows = LinkedHashSet<View>(20)
+        val cardsEnabled = config.number("fxCards") != 0
         keepClear.clear()
         val titles = linkedSetOf<TextView>()
         var visited = 0
@@ -133,15 +154,16 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
                     (inToolbar && view.textSize >= 18 * density) ||
                     (currentRow == null && view.javaClass == TextView::class.java && view.textSize >= 22 * density)
                 if (title && titles.size < 20) titles.add(view)
-                if (title && currentRow is ViewGroup && currentRow !== view &&
+                if (cardsEnabled && title && currentRow is ViewGroup && currentRow !== view &&
                     currentRow.isClickable && currentRow.width > host.width / 2 &&
-                    rows.size < 18 && currentRow !in rows) rows.add(currentRow)
+                    rows.size < 18) rows.add(currentRow)
             } else if (view is android.widget.ImageView && keepClear.size < 80) {
                 keepClear.add(view)
             }
             if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i), currentRow, inToolbar)
         }
         visit(host, null, false)
+        syncCardEdges(rows)
         val it = headings.entries.iterator()
         while (it.hasNext()) {
             val entry = it.next()
@@ -234,50 +256,90 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         canvas.restore()
     }
 
-    private fun drawCards(canvas: Canvas) {
-        val style = config.number("fxCards")
-        if (style == 0) return
-        val glow = ink("fxCardColor", 0xFFA0C4FF.toInt())
-        val strength = config.number("fxCardStrength") * 255 / 100
-        val thickness = config.number("fxCardWidth") * density
-        val radius = config.number("fxCardRadius") * density
-        val phase = clock * speed()
-        for ((index, view) in rows.withIndex()) {
-            if (!place(view, target)) continue
-            target.inset(thickness / 2, thickness / 2)
-            if (target.isEmpty) continue
-            paint.shader = null
-            paint.color = glow
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = thickness
-            paint.alpha = strength
+    private fun syncCardEdges(rows: Set<View>) {
+        cardEdges.keys.filterNot { it in rows }.forEach(::removeCardEdge)
+        for (row in rows) {
+            if (!row.isAttachedToWindow || cardEdges.containsKey(row)) continue
+            val edge = CardEdge(nextCardPhase)
+            nextCardPhase = (nextCardPhase + 1) % 18
+            cardEdges[row] = edge
+            row.overlay.add(edge)
+            row.addOnAttachStateChangeListener(edge)
+        }
+    }
+
+    private fun removeCardEdge(row: View) {
+        val edge = cardEdges.remove(row) ?: return
+        row.overlay.remove(edge)
+        row.removeOnAttachStateChangeListener(edge)
+    }
+
+    private fun stopWatchingScroll() {
+        scrollObserver?.takeIf { it.isAlive }?.removeOnScrollChangedListener(scrollChanged)
+        scrollObserver = null
+    }
+
+    private inner class CardEdge(private val phaseIndex: Int) : Drawable(), View.OnAttachStateChangeListener {
+        private val area = RectF()
+        private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+        override fun onViewAttachedToWindow(view: View) {}
+
+        override fun onViewDetachedFromWindow(view: View) {
+            removeCardEdge(view)
+            nextScan = 0L
+        }
+
+        override fun draw(canvas: Canvas) {
+            runCatching { drawEdge(canvas) }
+        }
+
+        private fun drawEdge(canvas: Canvas) {
+            val style = config.number("fxCards")
+            if (style == 0) return
+            val glow = ink("fxCardColor", 0xFFA0C4FF.toInt())
+            val strength = config.number("fxCardStrength") * 255 / 100
+            val thickness = config.number("fxCardWidth") * density
+            val radius = config.number("fxCardRadius") * density
+            val phase = clock * speed()
+            area.set(bounds)
+            area.inset(thickness / 2f, thickness / 2f)
+            if (area.isEmpty) return
+
+            edgePaint.shader = null
+            edgePaint.pathEffect = null
+            edgePaint.color = glow
+            edgePaint.strokeWidth = thickness
+            edgePaint.alpha = strength
             when (style) {
                 1 -> {
-                    val glowLevel = (0.65f + 0.25f * sin(phase * 2f + index * 0.32f))
-                    paint.alpha = (strength * glowLevel).roundToInt().coerceIn(0, 255)
-                    canvas.drawRoundRect(target, radius, radius, paint)
+                    val level = 0.65f + 0.25f * sin(phase * 2f + phaseIndex * 0.32f)
+                    edgePaint.alpha = (strength * level).roundToInt().coerceIn(0, 255)
+                    canvas.drawRoundRect(area, radius, radius, edgePaint)
                 }
                 2 -> {
-                    val x = target.left + target.width() * wrap(phase * 0.23f + index * 0.085f)
-                    val band = maxOf(16f, target.width() * 0.24f)
-                    paint.shader = LinearGradient(x - band, 0f, x + band, 0f,
+                    val x = area.left + area.width() * wrap(phase * 0.23f + phaseIndex * 0.085f)
+                    val band = maxOf(16f, area.width() * 0.24f)
+                    edgePaint.shader = LinearGradient(x - band, 0f, x + band, 0f,
                         intArrayOf(Color.TRANSPARENT, glow, Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
-                    canvas.drawRoundRect(target, radius, radius, paint)
+                    canvas.drawRoundRect(area, radius, radius, edgePaint)
                 }
                 3 -> {
-                    val width = minOf(target.width() * 0.25f, radius * 1.8f)
-                    val shift = width * wrap(phase * 0.66f + index * 0.1f)
-                    canvas.drawLine(target.left + radius, target.top, target.left + radius + shift, target.top, paint)
-                    canvas.drawLine(target.right - radius, target.bottom, target.right - radius - shift, target.bottom, paint)
+                    val width = minOf(area.width() * 0.25f, radius * 1.8f)
+                    val shift = width * wrap(phase * 0.66f + phaseIndex * 0.1f)
+                    canvas.drawLine(area.left + radius, area.top, area.left + radius + shift, area.top, edgePaint)
+                    canvas.drawLine(area.right - radius, area.bottom, area.right - radius - shift, area.bottom, edgePaint)
                 }
                 4 -> {
-                    paint.pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), -phase * 22f * density)
-                    canvas.drawRoundRect(target, radius, radius, paint)
-                    paint.pathEffect = null
+                    edgePaint.pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), -phase * 22f * density)
+                    canvas.drawRoundRect(area, radius, radius, edgePaint)
                 }
             }
         }
-        paint.shader = null
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: ColorFilter?) {}
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
     private fun wrap(value: Float) = value - floor(value)
@@ -292,7 +354,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         if (installed) { host.overlay.remove(artwork); installed = false }
         fieldSurface?.invalidateSelf()
         clearInk()
-        rows.clear()
+        cardEdges.keys.toList().forEach(::removeCardEdge)
+        stopWatchingScroll()
         keepClear.clear()
         nextScan = 0
         lastFrame = 0
