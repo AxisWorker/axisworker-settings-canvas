@@ -4,7 +4,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "dev.gui.settingscanvas"
-        minSdk = 31
+        minSdk = 35
         targetSdk = 35
         versionCode = 8
         versionName = "1.6.0"

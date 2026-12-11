@@ -13,6 +13,10 @@ internal class ProgressiveBlurShader {
         uniform float2 uResolution;
         uniform float2 uTouchPos;
 
+        half4 readPixel(float2 p) {
+            return content.eval(clamp(p, float2(0.5), uResolution - float2(0.5)));
+        }
+
         half4 main(float2 p) {
             float2 uv = p / uResolution;
             float amount = uProgress;
@@ -27,20 +31,20 @@ internal class ProgressiveBlurShader {
                 amount *= smoothstep(0.36 * (1.0 - uProgress), 1.10 - 0.65 * uProgress, distanceFromTouch);
             }
             float r = uMaxRadius * amount;
-            half4 center = content.eval(p);
+            half4 center = readPixel(p);
             if (r < 0.7) return center;
-            half4 inner = content.eval(p + r * float2(0.49, 0.08))
-                        + content.eval(p + r * float2(-0.49, -0.08))
-                        + content.eval(p + r * float2(-0.08, 0.49))
-                        + content.eval(p + r * float2(0.08, -0.49));
-            half4 outer = content.eval(p + r * float2(0.92, 0.38))
-                        + content.eval(p + r * float2(0.38, 0.92))
-                        + content.eval(p + r * float2(-0.38, 0.92))
-                        + content.eval(p + r * float2(-0.92, 0.38))
-                        + content.eval(p + r * float2(-0.92, -0.38))
-                        + content.eval(p + r * float2(-0.38, -0.92))
-                        + content.eval(p + r * float2(0.38, -0.92))
-                        + content.eval(p + r * float2(0.92, -0.38));
+            half4 inner = readPixel(p + r * float2(0.49, 0.08))
+                        + readPixel(p + r * float2(-0.49, -0.08))
+                        + readPixel(p + r * float2(-0.08, 0.49))
+                        + readPixel(p + r * float2(0.08, -0.49));
+            half4 outer = readPixel(p + r * float2(0.92, 0.38))
+                        + readPixel(p + r * float2(0.38, 0.92))
+                        + readPixel(p + r * float2(-0.38, 0.92))
+                        + readPixel(p + r * float2(-0.92, 0.38))
+                        + readPixel(p + r * float2(-0.92, -0.38))
+                        + readPixel(p + r * float2(-0.38, -0.92))
+                        + readPixel(p + r * float2(0.38, -0.92))
+                        + readPixel(p + r * float2(0.92, -0.38));
             return center * 0.20 + inner * 0.10 + outer * 0.05;
         }
         """.trimIndent()
