@@ -30,9 +30,9 @@ class MainActivity : ComponentActivity() {
     private var contrastStatus: TextView? = null
     private var skipHistory = false
     private val historyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key in Config.flags || key in Config.numbers || key in Config.strings) {
+        if (key in Config.flags || key in Config.numbers || key in Config.strings || key == "recoveryActive") {
             val next = StudioState.json(Config.snapshot(this))
-            if (!skipHistory && !(key == "master" && Config.prefs(this).getBoolean("recoveryActive", false))) history.record(next)
+            if (!skipHistory && !(key == "recoveryActive" || (key == "master" && Config.prefs(this).getBoolean("recoveryActive", false)))) history.record(next)
             worker.execute { runCatching { StudioState.save(applicationContext, next, apkVersion) } }
         }
     }

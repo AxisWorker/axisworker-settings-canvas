@@ -83,6 +83,7 @@ object Config {
     fun snapshot(c: Context) = Bundle().apply {
         val p = prefs(c)
         flags.forEach { (k, v) -> putBoolean(k, p.getBoolean(k, v)) }
+        if (p.getBoolean("recoveryActive", false)) putBoolean("master", false)
         numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
         strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
         putLong("fontVersion", p.getLong("fontVersion", 0))
