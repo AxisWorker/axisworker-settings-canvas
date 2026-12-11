@@ -30,7 +30,7 @@ internal data class TransitionOptions(
     }
 }
 
-internal data class TouchFocus(val x: Float = 0.5f, val y: Float = 0.5f)
+internal data class TouchFocus(val x: Float = 0.5f, val y: Float = 0.5f, val width: Float = 0.20f, val height: Float = 0.20f)
 
 internal class TransitionEngine(view: View, private val options: TransitionOptions, private val touch: TouchFocus = TouchFocus()) {
     private val target = WeakReference(view)
@@ -82,9 +82,14 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
             TransitionStyle.TOUCH_ZOOM -> {
                 view.pivotX = touch.x * width
                 view.pivotY = touch.y * height
-                val reveal = 1f - p * if (outgoing) 0.12f else 0.80f
-                view.scaleX = scaleX * reveal
-                view.scaleY = scaleY * reveal
+                val revealX = 1f - p * (if (outgoing) 0.12f else 1f - touch.width)
+                val revealY = 1f - p * (if (outgoing) 0.12f else 1f - touch.height)
+                view.scaleX = scaleX * revealX
+                view.scaleY = scaleY * revealY
+                if (!outgoing) {
+                    view.translationX = originalX + p * (touch.x - 0.5f) * width * revealX
+                    view.translationY = originalY + p * (touch.y - 0.5f) * height * revealY
+                }
             }
             TransitionStyle.NONE -> Unit
         }

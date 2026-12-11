@@ -102,10 +102,32 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         val view = content(page) ?: return
         val location = IntArray(2)
         view.getLocationOnScreen(location)
+        val x = event.rawX
+        val y = event.rawY
+        val card = if (options(page)?.style == TransitionStyle.TOUCH_ZOOM) touchedCard(view, x, y) else null
         touches[page] = TouchFocus(
-            ((event.rawX - location[0]) / view.width.coerceAtLeast(1)).coerceIn(0f, 1f),
-            ((event.rawY - location[1]) / view.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+            (((card?.exactCenterX() ?: x) - location[0]) / view.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+            (((card?.exactCenterY() ?: y) - location[1]) / view.height.coerceAtLeast(1)).coerceIn(0f, 1f),
+            card?.let { (it.width().toFloat() / view.width.coerceAtLeast(1)).coerceIn(0.12f, 0.96f) } ?: 0.20f,
+            card?.let { (it.height().toFloat() / view.height.coerceAtLeast(1)).coerceIn(0.04f, 0.40f) } ?: 0.20f
         )
+    }
+
+    private fun touchedCard(root: View, rawX: Float, rawY: Float): android.graphics.Rect? {
+        val position = IntArray(2)
+        var visited = 0
+        fun find(view: View): android.graphics.Rect? {
+            if (++visited > 160 || !view.isShown) return null
+            view.getLocationOnScreen(position)
+            val bounds = android.graphics.Rect(position[0], position[1], position[0] + view.width, position[1] + view.height)
+            if (!bounds.contains(rawX.toInt(), rawY.toInt())) return null
+            if (view is ViewGroup) {
+                for (i in view.childCount - 1 downTo 0) find(view.getChildAt(i))?.let { return it }
+            }
+            return bounds.takeIf { view.isClickable && view.width > root.width / 2 &&
+                view.findViewById<View>(android.R.id.title) != null }
+        }
+        return find(root)
     }
 
     fun launching(page: Activity, intent: Intent) {

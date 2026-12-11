@@ -43,7 +43,7 @@ internal object CanvasPack {
         key.startsWith("banner") || key.startsWith("avatar") || key.startsWith("focus") ||
             key in setOf("height", "radius", "margin", "dim", "zoom", "imageQuality", "enabled", "animateMedia",
                 "showBannerTitle", "hideAvatar") -> Section.BANNER
-        key.startsWith("font") || key.startsWith("icon") || key in setOf("whiteIcons", "coloredIcons") -> Section.ICONS
+        key.startsWith("font") || key.startsWith("icon") || key in setOf("whiteIcons", "coloredIcons", "customIconPack") -> Section.ICONS
         else -> Section.TEXT
     }
 

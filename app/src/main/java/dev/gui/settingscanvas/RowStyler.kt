@@ -148,7 +148,7 @@ class RowStyler {
         }
         (row.findViewById<View>(android.R.id.icon) as? ImageView)?.let { icon ->
             remember(icon)
-            val custom = CategoryIcons.icon(c, key, b.getLong("iconsVersion"))
+            val custom = if (b.flag("customIconPack")) CategoryIcons.icon(c, key, b.getLong("iconsVersion")) else null
             val iconMode = b.number("iconPalette")
             if (custom != null || iconMode != 0 || b.flag("coloredIcons")) {
                 val size = c.dp(b.number("iconSize"))

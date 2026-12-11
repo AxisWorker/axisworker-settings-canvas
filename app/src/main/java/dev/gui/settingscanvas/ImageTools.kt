@@ -91,7 +91,7 @@ internal object ImageTools {
         frame.addView(MaterialButton(activity).apply { text = "Close"; setOnClickListener { dialog.dismiss() } },
             LinearLayout.LayoutParams(-1, -2))
         dialog.setContentView(frame)
-        dialog.setOnDismissListener { editor.setRenderEffect(null) }
+        dialog.setOnDismissListener { editor.release() }
         dialog.show()
     }
 
@@ -102,6 +102,10 @@ internal object ImageTools {
         private val path = android.graphics.Path()
         private val palette = Palette(c, b)
         private val waves = Waves(palette.accent)
+        private val pictureFilter = filter(b, "banner")
+        private val blurNode = blur(c, b, "banner")?.let { effect ->
+            android.graphics.RenderNode("Banner preview image").apply { setRenderEffect(effect) }
+        }
         private var x = b.number("focusX") / 100f
         private var y = b.number("focusY") / 100f
         private var zoom = b.number("zoom") / 100f
@@ -115,12 +119,16 @@ internal object ImageTools {
             }
         })
 
+        fun release() { blurNode?.discardDisplayList() }
+
         fun values() = JSONObject().put("focusX", (x * 100).roundToInt()).put("focusY", (y * 100).roundToInt())
             .put("zoom", (zoom * 100).roundToInt()).put("preset", "Custom")
 
         override fun onDraw(canvas: Canvas) {
-            val h = context.dp(b.number("height")).toFloat().coerceAtMost(height.toFloat())
             val margin = context.dp(b.number("margin")).toFloat()
+            val referenceWidth = (resources.displayMetrics.widthPixels - 2f * margin).coerceAtLeast(1f)
+            val heightScale = ((width - 2f * margin) / referenceWidth).coerceIn(0f, 1f)
+            val h = (context.dp(b.number("height")) * heightScale).coerceAtMost(height.toFloat())
             frame.set(margin, (height - h) / 2f, width - margin, (height + h) / 2f)
             if (frame.isEmpty) return
             val corner = context.dp(b.number("radius")).toFloat()
@@ -138,8 +146,13 @@ internal object ImageTools {
                 val left = frame.left - (w - frame.width()) * x
                 val top = frame.top - (ch - frame.height()) * y
                 destination.set(left, top, left + w, top + ch)
-                paint.colorFilter = filter(b, "banner")
-                canvas.drawBitmap(photo, null, destination, paint)
+                paint.colorFilter = pictureFilter
+                if (blurNode != null && canvas.isHardwareAccelerated && width > 0 && height > 0) {
+                    blurNode.setPosition(0, 0, width, height)
+                    val recorder = blurNode.beginRecording()
+                    try { recorder.drawBitmap(photo, null, destination, paint) } finally { blurNode.endRecording() }
+                    canvas.drawRenderNode(blurNode)
+                } else canvas.drawBitmap(photo, null, destination, paint)
                 paint.colorFilter = null
             }
             paint.color = (b.number("dim") * 255 / 100) shl 24

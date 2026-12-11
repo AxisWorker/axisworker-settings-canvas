@@ -253,6 +253,13 @@ class MainActivity : ComponentActivity() {
                 controls.addView(text("Recovery mode paused customization after three consecutive Settings crashes. You can re-enable it below.", 15))
             }
             button(controls, "Find a control") { searchControls() }
+            favoriteControls().forEach { (page, title) ->
+                button(controls, "★ $title") { openControl(page, title) }.setOnLongClickListener {
+                    toggleFavoriteControl(page, title)
+                    showPage("Home")
+                    true
+                }
+            }
             favorites().forEach { favorite ->
                 if (panels.containsKey(favorite)) button(controls, "★ $favorite") { showPage(favorite) }
             }
@@ -579,11 +586,12 @@ class MainActivity : ComponentActivity() {
         }
         section("Icons and typography") { body ->
             body.addView(text("Name PNG or SVG icons after category keys, for example display.png or top_level_network.svg.", 14))
+            toggle(body, "customIconPack", "Use imported icon pack")
             button(body, "Import ZIP icon pack") { pickIconZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
             button(body, "Import folder of icons") { pickIconFolder.launch(null) }
             button(body, "Remove custom icon pack") {
                 File(filesDir, "category-icons.zip").delete()
-                Config.prefs(this).edit().remove("iconsVersion").apply()
+                Config.prefs(this).edit().remove("iconsVersion").putBoolean("customIconPack", false).apply()
                 Config.notify(this)
                 updatePreview()
             }
@@ -728,6 +736,7 @@ class MainActivity : ComponentActivity() {
             choice(body, "entryCurve", "Page opening curve", arrayOf("Default spring", "Linear", "Ease", "Bounce"))
             choice(body, "pressCurve", "Press release curve", arrayOf("Default", "Linear", "Ease", "Bounce"))
             button(body, "Transitions by back gesture direction") { directionStyles() }
+            body.addView(text("Direction overrides use the Android predictive back gesture.", 13))
             body.addView(text("Animation respects Android's animation setting and can pause in battery saver. GIFs pause when offscreen.", 14))
             toggle(body, "motionEnabled", "Enable motion effects")
             addMotionDemo(body)
@@ -1257,12 +1266,48 @@ Changes save live. The header scrolls away with the page.""", 15))
         showPage(currentPage)
     }
 
+    private fun favoriteControls(): List<Pair<String, String>> {
+        val value = getSharedPreferences("studio-favorites", 0).getString("controls", "[]")
+        val items = runCatching { org.json.JSONArray(value) }.getOrDefault(org.json.JSONArray())
+        return (0 until items.length()).mapNotNull {
+            val item = items.optJSONArray(it) ?: return@mapNotNull null
+            (item.optString(0) to item.optString(1)).takeIf { entry -> entry in StudioControlIndex.entries }
+        }
+    }
+
+    private fun toggleFavoriteControl(page: String, title: String) {
+        val item = page to title
+        val list = favoriteControls().toMutableList()
+        val removed = list.remove(item)
+        if (!removed) {
+            if (list.size >= 18) { toast("Remove a favorite before adding another"); return }
+            list.add(item)
+        }
+        val json = org.json.JSONArray()
+        list.forEach { (screen, label) -> json.put(org.json.JSONArray(listOf(screen, label))) }
+        getSharedPreferences("studio-favorites", 0).edit().putString("controls", json.toString()).apply()
+        toast(if (removed) "Removed from favorites" else "Added to favorites")
+    }
+
+    private fun openControl(page: String, title: String) {
+        showPage(page)
+        val scroll = findViewById<ScrollView>(R.id.scroll)
+        scroll.post {
+            val target = controls.findViewWithTag<View>(title) ?: return@post
+            val rect = android.graphics.Rect()
+            target.getDrawingRect(rect)
+            scroll.offsetDescendantRectToMyCoords(target, rect)
+            scroll.smoothScrollTo(0, rect.top)
+        }
+    }
+
     private fun searchControls() {
         val query = EditText(this).apply { hint = "Search controls"; setSingleLine() }
         val results = column()
         val body = column().apply {
             setPadding(dp(16), 0, dp(16), 0)
             addView(query)
+            addView(text("Hold a result to add or remove it from favorites.", 13))
             addView(ScrollView(this@MainActivity).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(280)))
         }
         val dialog = MaterialAlertDialogBuilder(this).setTitle("Find a control").setView(body).setNegativeButton("Close", null).create()
@@ -1276,15 +1321,10 @@ Changes save live. The header scrolls away with the page.""", 15))
             }.take(24).forEach { (page, title) ->
                 button(results, "$title · $page") {
                     dialog.dismiss()
-                    showPage(page)
-                    val scroll = findViewById<ScrollView>(R.id.scroll)
-                    scroll.post {
-                        val target = controls.findViewWithTag<View>(title) ?: return@post
-                        val rect = android.graphics.Rect()
-                        target.getDrawingRect(rect)
-                        scroll.offsetDescendantRectToMyCoords(target, rect)
-                        scroll.smoothScrollTo(0, rect.top)
-                    }
+                    openControl(page, title)
+                }.setOnLongClickListener {
+                    toggleFavoriteControl(page, title)
+                    true
                 }
             }
             if (results.childCount == 0) results.addView(text("No matching controls"))

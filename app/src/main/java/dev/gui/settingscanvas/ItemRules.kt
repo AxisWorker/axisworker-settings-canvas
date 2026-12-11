@@ -22,7 +22,11 @@ internal object ItemRules {
         if (options.isEmpty()) return false
         val fragment = runCatching { page.intent.getStringExtra(":settings:show_fragment") }.getOrNull().orEmpty()
         val destination = "${target ?: page.javaClass.name} ${if (target == null) fragment else ""}".lowercase()
-        return options.any { it in destination }
+        val normalized = destination.replace("-", "").replace(" ", "")
+        return options.any { match ->
+            val key = match.replace("-", "").replace(" ", "")
+            key.isNotBlank() && (key in normalized || (key == "wifi" && "internetdashboard" in normalized))
+        }
     }
 
 }

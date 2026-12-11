@@ -13,7 +13,7 @@ object Config {
     val FONT: Uri = Uri.parse("content://$AUTHORITY/font")
     val ICONS = Uri.parse("content://$AUTHORITY/icons")
     val flags = linkedMapOf(
-        "master" to true, "adaptiveEffects" to true, "highContrast" to false, "customHomepage" to true, "enabled" to true,
+        "master" to true, "adaptiveEffects" to true, "customIconPack" to false, "highContrast" to false, "customHomepage" to true, "enabled" to true,
         "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
         "hideSearch" to false, "hideAvatar" to false, "showBannerTitle" to true,
         "cards" to true, "groupCards" to true, "coloredIcons" to true,

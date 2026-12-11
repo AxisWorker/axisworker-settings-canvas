@@ -152,6 +152,7 @@ internal object StudioControlIndex {
         "Banner and image quality" to "Full-screen banner preview and crop",
         "Cards and layout" to "Card style by category",
         "Cards and layout" to "Reorder homepage categories",
+        "Icons and typography" to "Use imported icon pack",
         "Icons and typography" to "Import ZIP icon pack",
         "Icons and typography" to "Import folder of icons",
         "Icons and typography" to "Remove custom icon pack",

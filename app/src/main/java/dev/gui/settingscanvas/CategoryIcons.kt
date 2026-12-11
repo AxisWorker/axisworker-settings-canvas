@@ -20,6 +20,9 @@ internal object CategoryIcons {
     private val filename = Regex("(?:top_level_)?[a-z0-9_]{1,64}\\.(?:png|svg)")
     private var revision = -1L
     private var images: Map<String, ByteArray> = emptyMap()
+    private val decoded = object : android.util.LruCache<String, android.graphics.Bitmap>(3 * 1024 * 1024) {
+        override fun sizeOf(key: String, bitmap: android.graphics.Bitmap) = bitmap.allocationByteCount
+    }
 
     private fun read(input: InputStream, max: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
@@ -93,7 +96,7 @@ internal object CategoryIcons {
             }
             validate(staged)
             check(staged.renameTo(File(c.filesDir, "category-icons.zip")))
-            Config.prefs(c).edit().putLong("iconsVersion", System.currentTimeMillis()).apply()
+            Config.prefs(c).edit().putLong("iconsVersion", System.currentTimeMillis()).putBoolean("customIconPack", true).apply()
             Config.notify(c)
         } finally { staged.delete() }
     }
@@ -102,6 +105,7 @@ internal object CategoryIcons {
     fun icon(c: Context, key: String, version: Long): Drawable? {
         if (version <= 0 || key.isBlank()) return null
         if (version != revision) {
+            decoded.evictAll()
             images = runCatching { requireNotNull(c.contentResolver.openInputStream(Config.ICONS)).use { entries(it, false) } }
                 .getOrDefault(emptyMap())
             revision = version
@@ -110,13 +114,23 @@ internal object CategoryIcons {
             listOf("$id.png", "$id.svg").firstOrNull { it in images }
         } ?: return null
         val bytes = images.getValue(name)
-        return runCatching {
+        val selected = decoded.get(name) ?: runCatching {
             if (name.endsWith(".svg")) {
                 val picture = svg(bytes).renderToPicture(96, 96)
-                val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
-                android.graphics.Canvas(bitmap).drawPicture(picture)
-                BitmapDrawable(c.resources, bitmap)
-            } else BitmapDrawable(c.resources, requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)))
-        }.getOrNull()
+                android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888).also {
+                    android.graphics.Canvas(it).drawPicture(picture)
+                }
+            } else {
+                val limits = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, limits)
+                require(limits.outWidth in 1..1024 && limits.outHeight in 1..1024)
+                val decode = BitmapFactory.Options().apply {
+                    val full = maxOf(limits.outWidth, limits.outHeight)
+                    inSampleSize = if (full > 768) 4 else if (full > 384) 2 else 1
+                }
+                requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decode))
+            }
+        }.getOrNull()?.also { decoded.put(name, it) } ?: return null
+        return BitmapDrawable(c.resources, selected)
     }
 }
