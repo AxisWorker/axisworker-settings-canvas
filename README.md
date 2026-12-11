@@ -46,7 +46,7 @@ Gradle 8.9, AGP 8.7.3 and Kotlin 2.0.21 are pinned. The wrapper JAR is included.
 
 The Build Android APK workflow runs on pushes to main or master, pull requests and manual workflow dispatch. It installs SDK 35 and JDK 17, builds with assembleDebug and uploads the APK artifact. No signing secrets are required for the debug build. Artifact retention is 14 days.
 
-The 1.0.0 baseline compiled successfully in run https://github.com/AxisWorker/axisworker-settings-canvas/actions/runs/48664755427. This release expands the homepage implementation; inspect the latest run for its compilation result. No physical-device runtime validation is claimed until the APK is tested with Vector on the target ROM.
+Version 1.1.0 compiled successfully with assembleDebug in https://github.com/AxisWorker/axisworker-settings-canvas/actions/runs/48681013018 and produced the SettingsCanvas-Vector-debug artifact. XML resources were parsed and 10,000 deterministic randomized crop-geometry cases stayed within the original image bounds without source upscaling. These checks do not exercise ImageDecoder on a device. No physical-device runtime validation is claimed until the APK is tested with Vector on the target ROM.
 
 ## Scope and compatibility
 
