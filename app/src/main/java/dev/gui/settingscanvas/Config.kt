@@ -9,6 +9,7 @@ object Config {
     val URI: Uri = Uri.parse("content://$AUTHORITY/config")
     val IMAGE: Uri = Uri.parse("content://$AUTHORITY/image")
     val AVATAR: Uri = Uri.parse("content://$AUTHORITY/avatar")
+    val WALLPAPER: Uri = Uri.parse("content://$AUTHORITY/wallpaper")
     val flags = linkedMapOf(
         "master" to true, "customHomepage" to true, "enabled" to true,
         "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
@@ -17,7 +18,7 @@ object Config {
         "whiteIcons" to true, "hideSummaries" to false, "hideSuggestions" to true,
         "hideScrollBar" to true, "boldTitles" to false, "bannerShadow" to true,
         "hideEmptyRows" to true, "animateMedia" to true, "respectPowerSaver" to true,
-        "motionEnabled" to true, "scrollMotion" to true, "replayScroll" to false,
+        "motionEnabled" to true, "scrollMotion" to true, "wallpaperEnabled" to true,
         "pressMotion" to true, "pageMotion" to true, "glassCards" to false,
         "referenceOrder" to true, "useCustomColors" to true, "followSystem" to true
     )
@@ -38,6 +39,12 @@ object Config {
         "summarySize" to Number(14, 10, 20), "iconSize" to Number(42, 28, 60),
         "iconShape" to Number(0, 0, 2), "bannerAlign" to Number(1, 0, 2),
         "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3),
+        "settingsScroll" to Number(5, 0, 5), "settingsPageMotion" to Number(3, 0, 4),
+        "scrollIntensity" to Number(65, 10, 100), "scrollSettling" to Number(55, 0, 100),
+        "idleStyle" to Number(0, 0, 4), "idleIntensity" to Number(48, 10, 100),
+        "idleSpeed" to Number(45, 10, 100), "idleDelay" to Number(2, 0, 15),
+        "iconPalette" to Number(0, 0, 3), "wallpaperDim" to Number(34, 0, 90),
+        "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
         "studioTransition" to Number(1, 0, 3), "studioScroll" to Number(2, 0, 2),
         "motionStyle" to Number(2, 0, 3), "motionDuration" to Number(260, 120, 600),
         "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
@@ -47,6 +54,7 @@ object Config {
         "bannerTitle" to "", "searchHint" to "Search settings", "preset" to "Reference",
         "pageColor" to "#000000", "cardColor" to "#171717", "accentColor" to "#377DFF",
         "titleColor" to "#F0F0FA", "summaryColor" to "#B8BAC4", "bannerTextColor" to "#FFFFFF",
+        "iconBadgeColor" to "#242424", "iconGlyphColor" to "#F4F4F4",
         "borderColor" to "#DCE2FF", "searchColor" to "#000000", "rowTitles" to "{}"
     )
     fun prefs(c: Context) = c.getSharedPreferences("config", Context.MODE_PRIVATE)
@@ -64,6 +72,7 @@ object Config {
         flags.forEach { (k, v) -> putBoolean(k, p.getBoolean(k, v)) }
         numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
         strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
+        putLong("wallpaperVersion", p.getLong("wallpaperVersion", 0))
         putLong("imageVersion", p.getLong("imageVersion", 0))
         putLong("avatarVersion", p.getLong("avatarVersion", 0))
     }

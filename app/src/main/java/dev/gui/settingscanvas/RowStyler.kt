@@ -100,7 +100,10 @@ class RowStyler {
                     val base = (p.card and 0x00FFFFFF) or (alpha shl 24)
                     val sheen = if (Color.red(p.card) > 160) 0xEAFFFFFF.toInt() else 0xCC343841.toInt()
                     colors = intArrayOf(sheen, base)
-                } else setColor(p.card)
+                } else {
+                    val opacity = if (b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0) b.number("wallpaperCardOpacity") else 100
+                    setColor((p.card and 0x00FFFFFF) or ((opacity * 255 / 100) shl 24))
+                }
                 cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
                 if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }
@@ -140,11 +143,22 @@ class RowStyler {
         }
         (row.findViewById<View>(android.R.id.icon) as? ImageView)?.let { icon ->
             remember(icon)
-            if (b.flag("coloredIcons")) {
+            val iconMode = b.number("iconPalette")
+            if (iconMode != 0 || b.flag("coloredIcons")) {
                 val size = c.dp(b.number("iconSize"))
-                val color = iconColor(key, p.accent)
+                val color = when (iconMode) {
+                    1 -> p.title
+                    2 -> p.accent
+                    3 -> runCatching { Color.parseColor(b.value("iconBadgeColor")) }.getOrDefault(p.card)
+                    else -> iconColor(key, p.accent)
+                }
+                val glyph = when (iconMode) {
+                    1 -> p.page
+                    3 -> runCatching { Color.parseColor(b.value("iconGlyphColor")) }.getOrDefault(p.title)
+                    else -> if (b.flag("whiteIcons")) Color.WHITE else p.title
+                }
                 icon.setImageDrawable(icon.drawable?.constantState?.newDrawable()?.mutate() ?: icon.drawable)
-                icon.imageTintList = ColorStateList.valueOf(if (b.flag("whiteIcons")) Color.WHITE else p.title)
+                icon.imageTintList = ColorStateList.valueOf(glyph)
                 icon.background = shape(color, when (b.number("iconShape")) { 1 -> c.dp(12).toFloat(); 2 -> c.dp(4).toFloat(); else -> size / 2f })
                 icon.scaleType = ImageView.ScaleType.FIT_CENTER
                 val inset = (size * 0.23f).toInt()

@@ -31,12 +31,13 @@ class ConfigProvider : ContentProvider() {
         val c = requireNotNull(context)
         val file = when (uri) {
             Config.IMAGE -> File(c.filesDir, "image.original").takeIf { it.exists() } ?: File(c.filesDir, "header.png")
+            Config.WALLPAPER -> File(c.filesDir, "wallpaper.original")
             Config.AVATAR -> File(c.filesDir, "avatar.original")
             else -> throw FileNotFoundException("Unknown endpoint")
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
-    override fun getType(uri: Uri): String? { checkCaller(); return if (uri == Config.IMAGE || uri == Config.AVATAR) "image/*" else null }
+    override fun getType(uri: Uri): String? { checkCaller(); return if (uri == Config.IMAGE || uri == Config.AVATAR || uri == Config.WALLPAPER) "image/*" else null }
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? { checkCaller(); return null }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = throw SecurityException("Read only")
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = throw SecurityException("Read only")

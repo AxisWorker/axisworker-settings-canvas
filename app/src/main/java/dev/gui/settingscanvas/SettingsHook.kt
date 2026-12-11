@@ -84,7 +84,12 @@ class SettingsHook : IXposedHookLoadPackage {
         private var avatar: Drawable? = null
         private var imageKey = ""
         private val styler = RowStyler()
-        private val scrollMotion = ScrollMotion()
+        private val homeMotion = HomeMotion(activity.window.decorView)
+        private var wallpaper: android.graphics.Bitmap? = null
+        private var wallpaperVersion = -1L
+        private var wallpaperSurface: HomepageWallpaper? = null
+        private var wallpaperSignature = ""
+        private var motionList: ViewGroup? = null
         private val touchListeners = WeakHashMap<View, View.OnTouchListener?>()
         private val visibility = WeakHashMap<View, Int>()
         private val backgrounds = WeakHashMap<View, Drawable?>()
@@ -105,7 +110,20 @@ class SettingsHook : IXposedHookLoadPackage {
         private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
             if (loaded) runCatching { applyLayout(); scheduleRows(); requestImages() }
         }
-        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { header?.updatePlayback(resumed); scheduleRows() }
+        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener {
+            header?.updatePlayback(resumed)
+            scrollPosition()
+            scheduleRows()
+        }
+
+        private fun scrollPosition() {
+            val viewport = find("main_content_scrollable_container")
+            val list = motionList
+            val listOffset = if (list == null) 0 else runCatching {
+                XposedHelpers.callMethod(list, "computeVerticalScrollOffset") as Int
+            }.getOrDefault(0)
+            homeMotion.scroll((viewport?.scrollY ?: 0) + listOffset)
+        }
         fun start() {
             runCatching { activity.contentResolver.registerContentObserver(Config.URI, true, observer) }.onFailure { XposedBridge.log(it) }
             root.viewTreeObserver.addOnGlobalLayoutListener(layout)
@@ -117,12 +135,13 @@ class SettingsHook : IXposedHookLoadPackage {
             if (closed) return
             val ticket = ++loadGeneration
             io.execute {
-                val result = runCatching { activity.contentResolver.call(Config.URI, "snapshot", null, null) ?: Bundle() }
+                val result = runCatching { requireNotNull(activity.contentResolver.call(Config.URI, "snapshot", null, null)) }
                 main.post {
                     if (closed || ticket != loadGeneration) return@post
                     result.onSuccess { b ->
+                        if (loaded && config.size() == b.size() && config.keySet().all { config.get(it) == b.get(it) }) return@onSuccess
                         styler.clear()
-                        scrollMotion.clear()
+                        homeMotion.stop()
                         restoreTouches()
                         config = b
                         loaded = true
@@ -209,8 +228,21 @@ class SettingsHook : IXposedHookLoadPackage {
             }
             listOf("suggestion_content", "suggestion_container_two_pane", "contextual_cards_content").forEach { hide(find(it), config.flag("hideSuggestions")) }
             val p = Palette(activity, config)
-            color(find("settings_homepage_container"), p.page)
-            color(find("homepage_container"), p.page)
+            val canvas = find("settings_homepage_container")
+            val bitmap = wallpaper
+            if (canvas != null && bitmap != null && config.flag("wallpaperEnabled")) {
+                if (!backgrounds.containsKey(canvas)) backgrounds[canvas] = canvas.background
+                val signature = "${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}"
+                if (wallpaperSignature != signature || canvas.background !== wallpaperSurface) {
+                    wallpaperSignature = signature
+                    wallpaperSurface = HomepageWallpaper(bitmap, p.page, config.number("wallpaperDim"), config.number("wallpaperFit"))
+                    canvas.background = wallpaperSurface
+                }
+                color(find("homepage_container"), Color.TRANSPARENT)
+            } else {
+                color(canvas, p.page)
+                color(find("homepage_container"), p.page)
+            }
             color(find("app_bar_container"), p.page)
             color(root.findViewById(android.R.id.content), p.page)
             val light = Color.red(p.page) * 299 + Color.green(p.page) * 587 + Color.blue(p.page) * 114 > 150000
@@ -220,6 +252,20 @@ class SettingsHook : IXposedHookLoadPackage {
         private fun requestImages() {
             if (closed || !loaded || !config.flag("master")) return
             val b = Bundle(config)
+            val version = b.getLong("wallpaperVersion")
+            if (version != wallpaperVersion) {
+                wallpaperVersion = version
+                wallpaper = null
+                if (version > 0) io.execute {
+                    val photo = Images.wallpaper(activity)
+                    main.post {
+                        if (!closed && wallpaperVersion == version) {
+                            wallpaper = photo
+                            runCatching { applyLayout() }.onFailure { XposedBridge.log(it) }
+                        }
+                    }
+                }
+            }
             val width = ((header?.width?.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels) - activity.dp(b.number("margin") * 2)).coerceAtLeast(activity.dp(120))
             val height = activity.dp(b.number("height"))
             val key = "${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}:${b.flag("enabled")}:${b.flag("hideAvatar")}"
@@ -292,6 +338,8 @@ class SettingsHook : IXposedHookLoadPackage {
                     Item(key(adapter, pos), title, category, XposedHelpers.callMethod(pref, "isSelectable") as Boolean)
                 }.getOrDefault(Item("", "", true, false))
             }
+            motionList = list
+            val motionRows = ArrayList<View>()
             val contentPositions = items.indices.filter { RowPolicy.style(items[it].title, "", items[it].category) }
             for (i in 0 until list.childCount) {
                 val row = list.getChildAt(i)
@@ -316,18 +364,21 @@ class SettingsHook : IXposedHookLoadPackage {
                     touchListeners[row] = native
                     row.setOnTouchListener { view, event -> Motion.press(view, event, config); native?.onTouch(view, event) ?: false }
                 }
-                scrollMotion.update(row, item.key, config, i)
+                motionRows.add(row)
             }
+            homeMotion.update(motionRows, find("main_content_scrollable_container") ?: list, config)
+            homeMotion.active(resumed)
+            scrollPosition()
             header?.updatePlayback(resumed)
         }
         fun rowBound(row: View) { styler.invalidate(row); scheduleRows() }
-        fun scheduleRows() { if (!closed) { main.removeCallbacks(rowsTask); main.postDelayed(rowsTask, 32) } }
-        fun playback(active: Boolean) { resumed = active; header?.updatePlayback(active) }
+        fun scheduleRows() { if (!closed && !main.hasCallbacks(rowsTask)) main.postDelayed(rowsTask, 16) }
+        fun playback(active: Boolean) { resumed = active; homeMotion.active(active); header?.updatePlayback(active) }
         fun animatePage(page: Activity) {
             if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config)) return
             val content = page.findViewById<ViewGroup>(android.R.id.content)
             val view = content?.getChildAt(0) ?: return
-            Motion.enter(view, config)
+            HomeMotion.enterPage(view, config)
         }
         private fun restoreTouches() {
             touchListeners.forEach { (view, listener) -> view.setOnTouchListener(listener); Motion.reset(view) }
@@ -345,7 +396,8 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         private fun restore() {
             styler.clear()
-            scrollMotion.clear()
+            homeMotion.active(false)
+            homeMotion.update(emptyList(), root, config)
             restoreTouches()
             restoreBehavior()
             header?.clearImages()
@@ -366,7 +418,7 @@ class SettingsHook : IXposedHookLoadPackage {
             main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask)
             runCatching { activity.contentResolver.unregisterContentObserver(observer) }
             if (root.viewTreeObserver.isAlive) { root.viewTreeObserver.removeOnGlobalLayoutListener(layout); root.viewTreeObserver.removeOnScrollChangedListener(scroll) }
-            scrollMotion.clear(); restoreTouches()
+            homeMotion.stop(); restoreTouches()
             header?.clearImages(); header = null; Images.release(banner); Images.release(avatar); banner = null; avatar = null
             io.shutdown()
         }

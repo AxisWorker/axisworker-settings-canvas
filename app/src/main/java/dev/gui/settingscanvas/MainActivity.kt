@@ -24,6 +24,9 @@ import java.util.concurrent.TimeUnit
 class MainActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var pickingAvatar = false
+    private var pickingWallpaper = false
+    private var previewWallpaper: android.graphics.Bitmap? = null
+    private var demoMotion: HomeMotion? = null
     private var previewGeneration = 0
     private var banner: Drawable? = null
     private var avatar: Drawable? = null
@@ -51,8 +54,10 @@ class MainActivity : ComponentActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val target = pickingAvatar
+            val wallpaper = pickingWallpaper
+            pickingWallpaper = false
             worker.execute {
-                val result = runCatching { Images.import(this, uri, target) }
+                val result = runCatching { Images.import(this, uri, target, wallpaper) }
                 runOnUiThread { if (!isDestroyed) { if (result.isSuccess) { updatePreview(); toast("Original image saved") } else toast(result.exceptionOrNull()?.message ?: "Unable to load image") } }
             }
         }
@@ -99,6 +104,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         Config.initialize(this)
         pickingAvatar = state?.getBoolean("pickingAvatar") ?: false
+        pickingWallpaper = state?.getBoolean("pickingWallpaper") ?: false
         setContentView(R.layout.activity_main)
         controls = findViewById(R.id.controls)
         findViewById<View>(R.id.studio_shell).setOnApplyWindowInsetsListener { v, insets ->
@@ -115,7 +121,7 @@ class MainActivity : ComponentActivity() {
         findViewById<ScrollView>(R.id.scroll).viewTreeObserver.addOnScrollChangedListener(scrollListener)
         buildUi()
     }
-    override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); outState.putBoolean("pickingWallpaper", pickingWallpaper); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun text(value: String, size: Int = 14) = TextView(this).apply { text = value; textSize = size.toFloat(); setTextColor(StudioColors(this@MainActivity).text); setPadding(0, dp(6), 0, dp(8)) }
     private fun button(parent: LinearLayout, title: String, action: () -> Unit): MaterialButton {
@@ -133,6 +139,10 @@ class MainActivity : ComponentActivity() {
         panels[title] = Panel(title, content)
     }
     private fun showPage(page: String) {
+        demoMotion?.active(false)
+        demoMotion = null
+        motionDemoScroll = null
+        motionDemoRows = emptyList()
         if (::previewHeader.isInitialized) previewHeader.clearImages()
         val scroller = findViewById<ScrollView>(R.id.scroll)
         val returning = page == "Home" && currentPage != "Home"
@@ -213,6 +223,7 @@ class MainActivity : ComponentActivity() {
         e.apply()
         presetButton?.text = "Preset: Custom"
         motionConfig = Config.snapshot(this)
+        refreshMotionDemo()
         Config.notify(this)
         updatePreview()
     }
@@ -346,7 +357,9 @@ class MainActivity : ComponentActivity() {
         section("Live preview", true) { body ->
             previewHeader = HomeHeader(this)
             previewRows = column()
-            body.addView(previewHeader); body.addView(previewRows)
+            val stage = column()
+            stage.addView(previewHeader); stage.addView(previewRows)
+            body.addView(stage)
             body.addView(text("Preview uses your chosen image, colors and typography. Native categories remain those supplied by your ROM.", 12))
         }
         section("Homepage and greeting") { body ->
@@ -422,6 +435,34 @@ class MainActivity : ComponentActivity() {
             toggle(body, "boldTitles", "Bold category titles")
         }
         section("Colors") { body ->
+            button(body, "Apply monochrome palette") {
+                val e = Config.prefs(this).edit()
+                e.putBoolean("useCustomColors", true).putBoolean("followSystem", false)
+                e.putInt("iconPalette", 1).putBoolean("glassCards", false)
+                mapOf("pageColor" to "#080808", "cardColor" to "#232323", "accentColor" to "#C7C7C7",
+                    "titleColor" to "#F2F2F2", "summaryColor" to "#BBBBBB", "searchColor" to "#161616",
+                    "borderColor" to "#AAAAAA", "bannerTextColor" to "#FFFFFF"
+                ).forEach { (key, value) -> e.putString(key, value) }
+                e.putString("preset", "Custom").apply()
+                Config.notify(this)
+                showPage("Colors")
+            }
+            choice(body, "iconPalette", "Category icon colors", arrayOf("Original", "Monochrome", "Single accent", "Custom pair"))
+            color(body, "iconBadgeColor", "Custom icon background")
+            color(body, "iconGlyphColor", "Custom icon glyph")
+            body.addView(text("HOMEPAGE BACKGROUND", 13).apply { letterSpacing = 0.12f })
+            toggle(body, "wallpaperEnabled", "Show custom background")
+            button(body, "Pick background image") { pickingWallpaper = true; picker.launch("image/*") }
+            button(body, "Remove background image") {
+                File(filesDir, "wallpaper.original").delete()
+                Config.prefs(this).edit().remove("wallpaperVersion").apply()
+                Config.notify(this)
+                updatePreview()
+            }
+            choice(body, "wallpaperFit", "Background framing", arrayOf("Fill", "Fit", "Top crop"))
+            slider(body, "wallpaperDim", "Background dim", "%")
+            slider(body, "wallpaperCardOpacity", "Card opacity over photo", "%")
+            body.addView(text("PALETTE", 13).apply { letterSpacing = 0.12f })
             toggle(body, "useCustomColors", "Use custom colors")
             toggle(body, "followSystem", "Adapt to system light mode")
             listOf("pageColor" to "Page", "cardColor" to "Cards", "accentColor" to "Accent", "titleColor" to "Titles", "summaryColor" to "Summaries", "searchColor" to "Search", "borderColor" to "Banner border", "bannerTextColor" to "Banner text").forEach { color(body, it.first, it.second) }
@@ -444,21 +485,30 @@ class MainActivity : ComponentActivity() {
         section("Motion and playback") { body ->
             body.addView(text("Animation respects Android's animation setting and can pause in battery saver. GIFs pause when offscreen.", 14))
             toggle(body, "motionEnabled", "Enable motion effects")
-            toggle(body, "scrollMotion", "Animate rows entering the screen")
-            toggle(body, "replayScroll", "Replay when rows return to view")
+            addMotionDemo(body)
+            body.addView(text("SETTINGS HOMEPAGE", 13).apply { letterSpacing = 0.12f })
+            toggle(body, "scrollMotion", "React to scrolling in both directions")
+            choice(body, "settingsScroll", "Scroll effect", HomeMotion.scrollStyles)
+            slider(body, "scrollIntensity", "Scroll intensity", "%")
+            slider(body, "scrollSettling", "Scroll elasticity", "%")
+            choice(body, "idleStyle", "Idle movement on cards", HomeMotion.idleStyles)
+            slider(body, "idleIntensity", "Idle intensity", "%")
+            slider(body, "idleSpeed", "Idle speed", "%")
+            slider(body, "idleDelay", "Start after sitting still", " s")
             toggle(body, "pressMotion", "Soft press animation")
-            toggle(body, "pageMotion", "Animate app pages and Settings subpages")
+            toggle(body, "pageMotion", "Animate opening pages")
+            choice(body, "settingsPageMotion", "Settings page opening", HomeMotion.pageStyles)
+            slider(body, "motionDuration", "Opening duration", " ms")
+            slider(body, "motionDistance", "Opening distance")
+            body.addView(text("SETTINGS CANVAS EDITOR", 13).apply { letterSpacing = 0.12f })
             choice(body, "studioTransition", "Studio transitions", arrayOf("Off", "Depth", "Hinge", "Stack"))
             choice(body, "studioScroll", "Studio scroll response", arrayOf("Off", "Gentle", "Elastic"))
-            choice(body, "motionStyle", "Entry style", arrayOf("None", "Fade", "Slide", "Spring"))
-            slider(body, "motionDuration", "Animation duration", " ms")
-            slider(body, "motionDistance", "Slide distance")
             toggle(body, "animateMedia", "Play animated GIF and WebP")
             toggle(body, "respectPowerSaver", "Pause motion and GIF in battery saver")
             val sample = text("Motion preview", 23).apply { setPadding(dp(20), dp(24), dp(20), dp(24)); background = shape(StudioColors(this@MainActivity).surface, dp(24).toFloat()) }
             body.addView(sample)
             button(body, "Replay Studio transition") { StudioMotion.enter(listOf(sample), Config.snapshot(this), false) }
-            button(body, "Replay Settings entry") { Motion.enter(sample, Config.snapshot(this)) }
+            button(body, "Replay Settings entry") { HomeMotion.enterPage(sample, Config.snapshot(this)) }
         }
         section("Advanced") { body ->
             toggle(body, "master", "Enable customization")
@@ -470,7 +520,7 @@ class MainActivity : ComponentActivity() {
         }
         section("About") { body ->
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
-            body.addView(text("Settings Canvas 1.3.0", 26))
+            body.addView(text("Settings Canvas 1.4.0", 26))
             body.addView(text("""Built for Vector and Android 15 Settings.
 Kotlin · Native Android Views · Xposed API 82
 
@@ -523,6 +573,47 @@ Changes save live. The header scrolls away with the page.""", 15))
         Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
         e.putString("preset", name).apply(); Config.notify(this)
     }
+    private var motionDemoRows = emptyList<View>()
+    private var motionDemoScroll: ScrollView? = null
+
+    private fun addMotionDemo(parent: LinearLayout) {
+        parent.addView(text("Scroll this preview, or leave it still to see the idle effect.", 14))
+        val clip = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToOutline = true
+            background = shape(StudioColors(this@MainActivity).surface, dp(22).toFloat())
+        }
+        val content = column().apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        val rows = listOf("Network & internet", "Connected devices", "Display", "Sound", "Apps", "Accessibility").map { label ->
+            text(label, 17).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(16), 0)
+                background = shape(StudioColors(this@MainActivity).raised, dp(14).toFloat())
+                content.addView(this, LinearLayout.LayoutParams(-1, dp(56)).apply { bottomMargin = dp(6) })
+            }
+        }
+        clip.addView(content)
+        parent.addView(clip, LinearLayout.LayoutParams(-1, dp(208)))
+        motionDemoRows = rows
+        motionDemoScroll = clip
+        val motion = HomeMotion(clip)
+        demoMotion = motion
+        clip.setOnScrollChangeListener { _, _, y, _, _ -> motion.scroll(y) }
+        clip.post {
+            if (demoMotion === motion) {
+                refreshMotionDemo()
+                motion.active(true)
+                motion.scroll(clip.scrollY)
+            }
+        }
+    }
+
+    private fun refreshMotionDemo() {
+        val clip = motionDemoScroll ?: return
+        val options = Config.snapshot(this).apply { putBoolean("master", true) }
+        demoMotion?.update(motionDemoRows, clip, options)
+    }
+
     private fun removeImage(targetAvatar: Boolean) {
         worker.execute {
             val name = if (targetAvatar) "avatar" else "image"
@@ -538,25 +629,35 @@ Changes save live. The header scrolls away with the page.""", 15))
         val b = Config.snapshot(this)
         val width = (resources.displayMetrics.widthPixels - dp(64 + b.number("margin") * 2)).coerceAtLeast(dp(120))
         val height = dp(b.number("height"))
-        val key = "${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}"
+        val key = "${b.getLong("wallpaperVersion")}:${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}"
         renderPreview(b)
         if (key == previewKey) return
         previewKey = key
         val ticket = ++previewGeneration
         worker.execute {
             val picture = Images.load(this, false, width, height, b)
+            val background = if (b.getLong("wallpaperVersion") > 0) Images.wallpaper(this) else null
             val face = Images.load(this, true, dp(b.number("avatarSize")), dp(b.number("avatarSize")), b)
             runOnUiThread {
                 if (isDestroyed || ticket != previewGeneration) { Images.release(picture); Images.release(face) }
-                else { previewHeader.clearImages(); Images.release(banner); Images.release(avatar); banner = picture; avatar = face; renderPreview(Config.snapshot(this)) }
+                else {
+                    previewHeader.clearImages()
+                    Images.release(banner); Images.release(avatar)
+                    banner = picture; avatar = face; previewWallpaper = background
+                    if (currentPage != "Home" && previewHeader.isShown) renderPreview(Config.snapshot(this))
+                }
             }
         }
     }
     private fun renderPreview(b: Bundle) {
         previewHeader.bind(b, banner, avatar)
-        previewHeader.setBackgroundColor(Palette(this, b).page)
+        val page = Palette(this, b).page
+        val photo = previewWallpaper?.takeIf { b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0 }
+        val holder = previewHeader.parent as? View
+        holder?.background = photo?.let { HomepageWallpaper(it, page, b.number("wallpaperDim"), b.number("wallpaperFit")) }
+        previewHeader.setBackgroundColor(if (photo == null) page else android.graphics.Color.TRANSPARENT)
         previewRows.removeAllViews()
-        previewRows.setBackgroundColor(Palette(this, b).page)
+        previewRows.setBackgroundColor(if (photo == null) page else android.graphics.Color.TRANSPARENT)
         val styler = RowStyler()
         listOf("Network & internet" to "Mobile, Wi-Fi, hotspot", "Connected devices" to "Bluetooth, pairing").forEachIndexed { i, (title, summary) ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
@@ -587,8 +688,8 @@ Changes save live. The header scrolls away with the page.""", 15))
         }
     }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    override fun onResume() { super.onResume(); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
-    override fun onPause() { if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
+    override fun onResume() { super.onResume(); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
+    override fun onPause() { demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
     override fun onDestroy() {
         val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
         if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)

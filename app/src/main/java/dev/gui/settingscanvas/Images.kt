@@ -14,8 +14,8 @@ import java.io.File
 import kotlin.math.*
 
 object Images {
-    fun import(c: Context, uri: Uri, avatar: Boolean) {
-        val name = if (avatar) "avatar" else "image"
+    fun import(c: Context, uri: Uri, avatar: Boolean, wallpaper: Boolean = false) {
+        val name = if (wallpaper) "wallpaper" else if (avatar) "avatar" else "image"
         val pending = File(c.filesDir, "$name.pending")
         try {
             c.contentResolver.openInputStream(uri).use { input ->
@@ -35,7 +35,7 @@ object Images {
             val decoded = decodeSource(ImageDecoder.createSource(pending), 128, 128, Bundle(), true)
             release(decoded)
             check(pending.renameTo(File(c.filesDir, "$name.original")))
-            Config.prefs(c).edit().putLong(if (avatar) "avatarVersion" else "imageVersion", System.currentTimeMillis()).apply()
+            Config.prefs(c).edit().putLong(if (wallpaper) "wallpaperVersion" else if (avatar) "avatarVersion" else "imageVersion", System.currentTimeMillis()).apply()
             Config.notify(c)
         } finally {
             pending.delete()
@@ -46,6 +46,15 @@ object Images {
             decodeSource(ImageDecoder.createSource(c.contentResolver, if (avatar) Config.AVATAR else Config.IMAGE), width, height, config, avatar)
         }.getOrNull()
     }
+    fun wallpaper(context: Context): Bitmap? = runCatching {
+        val source = ImageDecoder.createSource(context.contentResolver, Config.WALLPAPER)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val size = info.size
+            val factor = min(1.0, 2048.0 / max(size.width, size.height))
+            decoder.setTargetSize(max(1, (size.width * factor).roundToInt()), max(1, (size.height * factor).roundToInt()))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }.getOrNull()
     fun release(drawable: Drawable?) {
         (drawable as? Animatable)?.stop()
         drawable?.callback = null

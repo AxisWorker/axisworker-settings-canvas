@@ -39,7 +39,7 @@ object StudioMotion {
 
     fun scroll(scroll: ScrollView, heading: View?, artwork: View?, cards: List<View>, config: Bundle) {
         val style = config.number("studioScroll")
-        val enabled = style != 0 && config.flag("scrollMotion") && Motion.allowed(scroll.context, config)
+        val enabled = style != 0 && Motion.allowed(scroll.context, config)
         val distance = scroll.context.dp(160).toFloat()
         val progress = if (enabled) (scroll.scrollY / distance).coerceIn(0f, 1f) else 0f
         heading?.let { it.alpha = 1f - progress * 0.8f }
