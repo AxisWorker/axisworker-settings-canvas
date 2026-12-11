@@ -54,9 +54,24 @@ class SettingsHook : IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
                     val page = param.thisObject as Activity
+                    val keepUnderlay = android.os.Build.VERSION.SDK_INT >= 35 &&
+                        runCatching { transitions.keepUnderlay(page) }.getOrDefault(false)
                     if (android.os.Build.VERSION.SDK_INT >= 35) runCatching { transitions.pause(page) }
-                    subpageEffects[page]?.pause()
-                    sessions[page]?.playback(false)
+                    if (keepUnderlay) {
+                        val owner = java.lang.ref.WeakReference(page)
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            runCatching {
+                                val source = owner.get() ?: return@runCatching
+                                if (!transitions.isResumed(source)) {
+                                    subpageEffects[source]?.pause()
+                                    sessions[source]?.playback(false)
+                                }
+                            }
+                        }, 1150L)
+                    } else {
+                        subpageEffects[page]?.pause()
+                        sessions[page]?.playback(false)
+                    }
                 } }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {

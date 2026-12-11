@@ -3,38 +3,43 @@ package dev.gui.settingscanvas
 import android.app.Activity
 import android.content.Intent
 import android.database.ContentObserver
-import android.graphics.Bitmap
-import android.graphics.Rect
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
-import android.widget.ImageView
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
-import kotlin.math.roundToInt
 
 internal class SubpageTransitionEngine(private val reader: Executor) {
-    private class Launch(val source: WeakReference<Activity>, val destination: String, val options: TransitionOptions, val focus: TouchFocus) {
+    private class Launch(val source: WeakReference<Activity>, val destination: String, val focus: TouchFocus) {
         val time = SystemClock.uptimeMillis()
-        var image: Bitmap? = null
+    }
+
+    private class LiveWindow(val launch: Launch) {
+        var target: WeakReference<View>? = null
+        var decorBackground: Drawable? = null
+        var contentBackground: Drawable? = null
+        var backgroundMoved = false
     }
 
     private class State {
         var transition: TransitionEngine? = null
         var background: TransitionEngine? = null
-        var image: WeakReference<ImageView>? = null
+        var live: LiveWindow? = null
         var back: OnBackAnimationCallback? = null
         var backEdge = 1f
         var backProgress = 0f
@@ -103,55 +108,43 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         val component = intent.component ?: return
         val name = component.className
         if (component.packageName != "com.android.settings" || !supported(name)) return
-        val options = options(page) ?: return
+        if (options(page) == null || !canLayer(page)) return
         if (pending?.let { it.source.get() === page && it.destination == name && SystemClock.uptimeMillis() - it.time < 90 } == true) return
-        val launch = Launch(WeakReference(page), name, options, touches[page] ?: TouchFocus())
+        val launch = Launch(WeakReference(page), name, touches[page] ?: TouchFocus())
         pending = launch
         main.postDelayed({ if (pending === launch) pending = null }, 1200L)
-        val view = content(page) ?: return
-        if (options.style == TransitionStyle.CHATGPT_PROGRESSIVE || options.style == TransitionStyle.HYPEROS_DEPTH) capture(page, view, launch)
-        if (!view.isLaidOut) return
-        clearAnimation(page)
-        val state = states.getOrPut(page) { State() }
-        val motion = TransitionEngine(view, options, launch.focus)
-        state.transition = motion
-        motion.spring(0f, 0.72f, frame = { motion.drive(it, outgoing = true) }) { motion.reset() }
-    }
-
-    private fun capture(page: Activity, view: View, launch: Launch) {
-        if (page.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 || page.isInMultiWindowMode ||
-            view.width <= 0 || view.height <= 0 || !view.isHardwareAccelerated) return
-        val origin = IntArray(2)
-        view.getLocationInWindow(origin)
-        val area = Rect(origin[0], origin[1], origin[0] + view.width, origin[1] + view.height)
-        val decor = page.window.decorView
-        if (!area.intersect(0, 0, decor.width, decor.height)) return
-        val ratio = (1080f / maxOf(area.width(), area.height())).coerceAtMost(1f)
-        val bitmap = Bitmap.createBitmap(
-            (area.width() * ratio).roundToInt().coerceAtLeast(1),
-            (area.height() * ratio).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
-        )
-        runCatching {
-            PixelCopy.request(page.window, area, bitmap, { result ->
-                if (result == PixelCopy.SUCCESS && pending === launch) launch.image = bitmap
-            }, main)
-        }
     }
 
     fun launchFailed(page: Activity) {
-        if (pending?.source?.get() === page) {
-            pending = null
-            clearAnimation(page)
-        }
+        if (pending?.source?.get() === page) pending = null
     }
+
+    private fun canLayer(page: Activity) = !page.isInMultiWindowMode && !page.isFinishing &&
+        page.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0
+
+    fun keepUnderlay(page: Activity) = pending?.source?.get() === page
+
+    fun isResumed(page: Activity) = resumed[page] == true
 
     fun creating(page: Activity) {
         if (!owned(page) || !supported(page.javaClass.name) || options(page) == null) return
         page.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+        val launch = pending?.takeIf { it.destination == page.javaClass.name } ?: return
+        val source = launch.source.get() ?: return
+        if (source.taskId != page.taskId || !canLayer(source) || !canLayer(page)) return
+        if (!page.setTranslucent(true)) return
+        val state = states.getOrPut(page) { State() }
+        val live = LiveWindow(launch)
+        state.live = live
+        val owner = WeakReference(page)
+        main.postDelayed({
+            val current = owner.get()
+            if (current != null && states[current]?.live === live) runCatching { clearAnimation(current) }
+        }, 1150L)
     }
 
     fun resuming(page: Activity) {
-        if (owned(page)) clearAnimation(page)
+        if (owned(page) && handled[page] == true) clearAnimation(page)
     }
 
     fun postResume(page: Activity): Boolean {
@@ -162,27 +155,27 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         if (!supported(page.javaClass.name)) return false
         updateBack(page)
         if (handled.put(page, true) == true) return true
-        val options = options(page) ?: return false
-        val launch = pending?.takeIf { it.destination == page.javaClass.name && SystemClock.uptimeMillis() - it.time <= 1200L }
-        if (launch != null) pending = null
-        val host = content(page) ?: return false
-        val target = host.getChildAt(0) ?: host
+        val options = options(page) ?: run {
+            states[page]?.let { restoreWindow(page, it) }
+            return false
+        }
         val state = states.getOrPut(page) { State() }
+        val launch = state.live?.launch ?: pending?.takeIf {
+            it.destination == page.javaClass.name && SystemClock.uptimeMillis() - it.time <= 1200L
+        }
+        if (pending === launch) pending = null
+        val host = content(page) ?: return false
+        val target = if (state.live != null) host else host.getChildAt(0) ?: host
         beginWhenReady(target, state) {
-            val secure = page.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
-            val bitmap = launch?.image?.takeUnless { secure }
-            val background = bitmap?.let {
-                ImageView(page).apply {
-                    scaleType = ImageView.ScaleType.FIT_XY
-                    setImageBitmap(it)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }.also { image ->
-                    host.addView(image, 0, ViewGroup.LayoutParams(-1, -1))
-                    image.layout(target.left, target.top, target.right, target.bottom)
-                    state.image = WeakReference(image)
+            runCatching {
+                val behind = state.live?.let { live ->
+                    live.launch.source.get()?.takeIf { canLayer(page) && canLayer(it) }?.let(::content)
+                        ?.takeIf { it.isAttachedToWindow && it.isLaidOut }
+                        ?.also { moveWindowBackground(page, host, live) }
                 }
-            }
-            enter(page, state, target, options, launch?.focus ?: TouchFocus(), background)
+                if (behind == null) restoreWindow(page, state)
+                enter(page, state, target, options, launch?.focus ?: TouchFocus(), behind)
+            }.onFailure { clearAnimation(page) }
         }
         return true
     }
@@ -216,15 +209,51 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         state.preDrawView = null
     }
 
-    private fun enter(page: Activity, state: State, view: View, options: TransitionOptions, focus: TouchFocus, image: ImageView?) {
+    private fun moveWindowBackground(page: Activity, target: View, live: LiveWindow) {
+        val decor = page.window.decorView.background
+        live.decorBackground = decor
+        live.contentBackground = target.background
+        live.target = WeakReference(target)
+        live.backgroundMoved = true
+        val backing = decor?.constantState?.newDrawable(page.resources, page.theme)?.mutate()
+            ?: ColorDrawable(android.util.TypedValue().let {
+                if (page.theme.resolveAttribute(android.R.attr.colorBackground, it, true) &&
+                    it.type in android.util.TypedValue.TYPE_FIRST_COLOR_INT..android.util.TypedValue.TYPE_LAST_COLOR_INT) it.data
+                else Color.BLACK
+            })
+        val padding = intArrayOf(target.paddingLeft, target.paddingTop, target.paddingRight, target.paddingBottom)
+        target.background = live.contentBackground?.let {
+            LayerDrawable(arrayOf(backing, it)).apply { paddingMode = LayerDrawable.PADDING_MODE_STACK }
+        } ?: backing
+        target.setPadding(padding[0], padding[1], padding[2], padding[3])
+        page.window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+    }
+
+    private fun restoreWindow(page: Activity, state: State) {
+        val live = state.live ?: return
+        state.live = null
+        if (live.backgroundMoved) {
+            runCatching {
+                live.target?.get()?.let { target ->
+                    val padding = intArrayOf(target.paddingLeft, target.paddingTop, target.paddingRight, target.paddingBottom)
+                    target.background = live.contentBackground
+                    target.setPadding(padding[0], padding[1], padding[2], padding[3])
+                }
+            }
+            runCatching { page.window.setBackgroundDrawable(live.decorBackground) }
+        }
+        runCatching { page.setTranslucent(false) }
+    }
+
+    private fun enter(page: Activity, state: State, view: View, options: TransitionOptions, focus: TouchFocus, previous: View?) {
         val front = TransitionEngine(view, options, focus)
-        val behind = image?.let { TransitionEngine(it, options, focus) }
+        val behind = previous?.let { TransitionEngine(it, options, focus) }
         state.transition = front
         state.background = behind
         val owner = WeakReference(page)
         front.spring(1f, 0f, frame = { amount ->
             front.drive(amount, layered = behind != null)
-            behind?.drive((1f - amount) * 0.95f, outgoing = true)
+            behind?.drive(((0.94f - amount) / 0.94f).coerceIn(0f, 1f) * 0.92f, outgoing = true)
         }) { owner.get()?.let(::clearAnimation) }
     }
 
@@ -290,11 +319,7 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         state.background?.reset()
         state.transition = null
         state.background = null
-        state.image?.get()?.let { image ->
-            (image.parent as? ViewGroup)?.removeView(image)
-            image.setImageDrawable(null)
-        }
-        state.image = null
+        restoreWindow(page, state)
     }
 
     private fun clear(page: Activity) {

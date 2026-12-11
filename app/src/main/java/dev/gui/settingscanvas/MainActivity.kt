@@ -517,7 +517,6 @@ class MainActivity : ComponentActivity() {
             color(body, "fxCardColor", "Edge color")
             slider(body, "fxCardStrength", "Edge intensity", "%")
             slider(body, "fxCardWidth", "Edge thickness")
-            slider(body, "fxCardRadius", "Edge shape radius")
             body.addView(text("RECIPES", 13).apply { letterSpacing = 0.12f })
             button(body, "Choose effect preset") {
                 val names = EffectRecipes.presets.keys.toTypedArray()

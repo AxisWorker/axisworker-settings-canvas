@@ -2,6 +2,9 @@ package dev.gui.settingscanvas
 
 import android.graphics.*
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -260,7 +263,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         cardEdges.keys.filterNot { it in rows }.forEach(::removeCardEdge)
         for (row in rows) {
             if (!row.isAttachedToWindow || cardEdges.containsKey(row)) continue
-            val edge = CardEdge(nextCardPhase)
+            val edge = CardEdge(row, nextCardPhase)
             nextCardPhase = (nextCardPhase + 1) % 18
             cardEdges[row] = edge
             row.overlay.add(edge)
@@ -279,8 +282,60 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         scrollObserver = null
     }
 
-    private inner class CardEdge(private val phaseIndex: Int) : Drawable(), View.OnAttachStateChangeListener {
+    private inner class CardEdge(private val row: View, private val phaseIndex: Int) : Drawable(), View.OnAttachStateChangeListener {
         private val area = RectF()
+        private val edgePath = Path()
+        private val traces = Path()
+        private val measure = PathMeasure()
+        private val radii = FloatArray(8)
+        private val outline = Outline()
+        private val outlineRect = Rect()
+
+        private fun silhouette(drawable: Drawable?, depth: Int = 0): Drawable? {
+            if (drawable == null || depth > 8) return null
+            val current = drawable.current
+            if (current !== drawable) return silhouette(current, depth + 1)
+            return when (drawable) {
+                is GradientDrawable -> drawable.takeIf { it.shape == GradientDrawable.RECTANGLE || it.shape == GradientDrawable.OVAL }
+                is DrawableWrapper -> silhouette(drawable.drawable, depth + 1)
+                is LayerDrawable -> (0 until drawable.numberOfLayers).firstNotNullOfOrNull { index ->
+                    if (drawable.getId(index) == android.R.id.mask) null
+                    else silhouette(drawable.getDrawable(index), depth + 1)
+                }
+                else -> null
+            }
+        }
+
+        private fun updatePath(thickness: Float): Boolean {
+            val background = row.background ?: return false
+            val shape = silhouette(background) as? GradientDrawable
+            val inset = thickness / 2f
+            edgePath.rewind()
+            if (shape != null) {
+                area.set(shape.bounds)
+                if (!area.intersect(0f, 0f, bounds.width().toFloat(), bounds.height().toFloat())) return false
+                area.inset(inset, inset)
+                if (area.isEmpty) return false
+                if (shape.shape == GradientDrawable.OVAL) {
+                    edgePath.addOval(area, Path.Direction.CW)
+                } else {
+                    val corners = shape.cornerRadii
+                    for (i in radii.indices) radii[i] = ((corners?.getOrNull(i) ?: shape.cornerRadius) - inset).coerceAtLeast(0f)
+                    edgePath.addRoundRect(area, radii, Path.Direction.CW)
+                }
+            } else {
+                outline.setEmpty()
+                background.getOutline(outline)
+                if (!outline.getRect(outlineRect) || outline.alpha == 0f) return false
+                area.set(outlineRect)
+                if (!area.intersect(0f, 0f, bounds.width().toFloat(), bounds.height().toFloat())) return false
+                area.inset(inset, inset)
+                if (area.isEmpty) return false
+                val radius = (outline.radius - inset).coerceAtLeast(0f)
+                edgePath.addRoundRect(area, radius, radius, Path.Direction.CW)
+            }
+            return true
+        }
         private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
         override fun onViewAttachedToWindow(view: View) {}
@@ -300,11 +355,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             val glow = ink("fxCardColor", 0xFFA0C4FF.toInt())
             val strength = config.number("fxCardStrength") * 255 / 100
             val thickness = config.number("fxCardWidth") * density
-            val radius = config.number("fxCardRadius") * density
             val phase = clock * speed()
-            area.set(bounds)
-            area.inset(thickness / 2f, thickness / 2f)
-            if (area.isEmpty) return
+            if (!updatePath(thickness)) return
 
             edgePaint.shader = null
             edgePaint.pathEffect = null
@@ -315,24 +367,33 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
                 1 -> {
                     val level = 0.65f + 0.25f * sin(phase * 2f + phaseIndex * 0.32f)
                     edgePaint.alpha = (strength * level).roundToInt().coerceIn(0, 255)
-                    canvas.drawRoundRect(area, radius, radius, edgePaint)
+                    canvas.drawPath(edgePath, edgePaint)
                 }
                 2 -> {
                     val x = area.left + area.width() * wrap(phase * 0.23f + phaseIndex * 0.085f)
                     val band = maxOf(16f, area.width() * 0.24f)
                     edgePaint.shader = LinearGradient(x - band, 0f, x + band, 0f,
                         intArrayOf(Color.TRANSPARENT, glow, Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
-                    canvas.drawRoundRect(area, radius, radius, edgePaint)
+                    canvas.drawPath(edgePath, edgePaint)
                 }
                 3 -> {
-                    val width = minOf(area.width() * 0.25f, radius * 1.8f)
-                    val shift = width * wrap(phase * 0.66f + phaseIndex * 0.1f)
-                    canvas.drawLine(area.left + radius, area.top, area.left + radius + shift, area.top, edgePaint)
-                    canvas.drawLine(area.right - radius, area.bottom, area.right - radius - shift, area.bottom, edgePaint)
+                    measure.setPath(edgePath, true)
+                    val perimeter = measure.length
+                    if (perimeter <= 0f) return
+                    val shift = wrap(phase * 0.66f + phaseIndex * 0.1f) * perimeter
+                    val span = minOf(area.height() * 0.7f, perimeter * 0.15f)
+                    traces.rewind()
+                    for (offset in 0..1) {
+                        val start = (shift + offset * perimeter * 0.5f) % perimeter
+                        val stop = start + span
+                        measure.getSegment(start, minOf(stop, perimeter), traces, true)
+                        if (stop > perimeter) measure.getSegment(0f, stop - perimeter, traces, true)
+                    }
+                    canvas.drawPath(traces, edgePaint)
                 }
                 4 -> {
                     edgePaint.pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), -phase * 22f * density)
-                    canvas.drawRoundRect(area, radius, radius, edgePaint)
+                    canvas.drawPath(edgePath, edgePaint)
                 }
             }
         }
