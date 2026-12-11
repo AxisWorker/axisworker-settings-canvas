@@ -38,6 +38,7 @@ object Config {
         "summarySize" to Number(14, 10, 20), "iconSize" to Number(42, 28, 60),
         "iconShape" to Number(0, 0, 2), "bannerAlign" to Number(1, 0, 2),
         "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3),
+        "studioTransition" to Number(1, 0, 3), "studioScroll" to Number(2, 0, 2),
         "motionStyle" to Number(2, 0, 3), "motionDuration" to Number(260, 120, 600),
         "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
     )

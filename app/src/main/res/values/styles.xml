@@ -1,1 +1,19 @@
-<resources><style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar"><item name="android:fontFamily">sans</item><item name="colorPrimary">#6750A4</item></style><string-array name="xposed_scope"><item>com.android.settings</item></string-array></resources>
+<resources>
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/studio_ink</item>
+        <item name="colorPrimary">@color/studio_ink</item>
+        <item name="colorOnPrimary">@color/studio_paper</item>
+        <item name="colorPrimaryContainer">@color/studio_panel</item>
+        <item name="colorOnPrimaryContainer">@color/studio_ink</item>
+        <item name="colorSecondary">@color/studio_ink</item>
+        <item name="colorSecondaryContainer">@color/studio_panel</item>
+        <item name="colorOnSecondaryContainer">@color/studio_ink</item>
+        <item name="colorSurface">@color/studio_paper</item>
+        <item name="colorSurfaceContainerHigh">@color/studio_panel</item>
+        <item name="colorOnSurface">@color/studio_ink</item>
+        <item name="colorOnSurfaceVariant">@color/studio_muted</item>
+        <item name="colorOutline">@color/studio_muted</item>
+    </style>
+    <string-array name="xposed_scope"><item>com.android.settings</item></string-array>
+</resources>

@@ -36,12 +36,17 @@ class MainActivity : ComponentActivity() {
     private val panels = linkedMapOf<String, Panel>()
     private var currentPage = "Home"
     private var dashboardCards = emptyList<View>()
-    private val studioMotion = ScrollMotion()
+    private var pageHeading: View? = null
+    private var pageArtwork: View? = null
+    private var studioRows = emptyList<View>()
+    private var motionConfig = Bundle()
+    private var dashboardOffset = 0
+    private var navigationEpoch = 0
+    private var sliderTracking = false
     private lateinit var backCallback: OnBackPressedCallback
     private val scrollListener = android.view.ViewTreeObserver.OnScrollChangedListener {
-        if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback()
-        val b = Config.snapshot(this)
-        dashboardCards.forEachIndexed { i, view -> studioMotion.update(view, "dashboard:$i", b, i) }
+        if (::previewHeader.isInitialized && previewHeader.isShown) previewHeader.updatePlayback()
+        updateStudioScroll()
     }
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -96,13 +101,12 @@ class MainActivity : ComponentActivity() {
         pickingAvatar = state?.getBoolean("pickingAvatar") ?: false
         setContentView(R.layout.activity_main)
         controls = findViewById(R.id.controls)
-        controls.setOnApplyWindowInsetsListener { v, insets ->
+        findViewById<View>(R.id.studio_shell).setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
-            val pad = dp(20)
-            v.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom)
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        controls.requestApplyInsets()
+        findViewById<View>(R.id.studio_shell).requestApplyInsets()
         currentPage = state?.getString("currentPage") ?: "Home"
         backCallback = object : OnBackPressedCallback(currentPage != "Home") {
             override fun handleOnBackPressed() { showPage("Home") }
@@ -130,23 +134,50 @@ class MainActivity : ComponentActivity() {
     }
     private fun showPage(page: String) {
         if (::previewHeader.isInitialized) previewHeader.clearImages()
-        studioMotion.clear()
+        val scroller = findViewById<ScrollView>(R.id.scroll)
+        val returning = page == "Home" && currentPage != "Home"
+        if (page != "Home" && currentPage == "Home") dashboardOffset = scroller.scrollY
+        val epoch = ++navigationEpoch
+        pageHeading = null
+        pageArtwork = null
+        studioRows = emptyList()
         dashboardCards = emptyList()
+        motionConfig = Config.snapshot(this)
         currentPage = if (page == "Home" || panels.containsKey(page)) page else "Home"
         controls.removeAllViews()
         val c = StudioColors(this)
         findViewById<ScrollView>(R.id.scroll).setBackgroundColor(c.background)
         backCallback.isEnabled = currentPage != "Home"
+        val bar = findViewById<LinearLayout>(R.id.studio_bar)
+        bar.removeAllViews()
+        bar.gravity = android.view.Gravity.CENTER_VERTICAL
+        bar.setPadding(dp(20), dp(6), dp(20), dp(6))
+        if (currentPage != "Home") {
+            bar.addView(ImageButton(this).apply {
+                contentDescription = "Back"
+                setImageDrawable(studioIcon(this@MainActivity, "back", c.text))
+                touchBackground(shape(c.surface, dp(17).toFloat()))
+                setOnClickListener { showPage("Home") }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
+        bar.addView(text(if (currentPage == "Home") "SETTINGS CANVAS" else currentPage, 15).apply {
+            setPadding(dp(if (currentPage == "Home") 0 else 14), 0, 0, 0)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
         if (currentPage == "Home") {
-            controls.addView(text("Settings Canvas", 29))
-            controls.addView(text("Your Settings, your style.", 15).apply { setTextColor(c.secondary); setPadding(0, 0, 0, dp(16)) })
+            controls.addView(text("Studio", 48))
             toggle(controls, "master", "Enable customization")
             val dashboard = StudioDashboard(this, { showPage(it) }, { restartSettings(it) })
             dashboard.render(controls)
             dashboardCards = dashboard.animated
         } else {
-            button(controls, "‹  Back to dashboard") { showPage("Home") }
-            controls.addView(text(currentPage, 28))
+            val heading = text(currentPage, 38).apply { setPadding(0, dp(20), 0, dp(16)) }
+            pageHeading = heading
+            controls.addView(heading)
+            val artwork = StudioArtwork(this, currentPage)
+            pageArtwork = artwork
+            controls.addView(artwork, LinearLayout.LayoutParams(-1, dp(126)).apply { bottomMargin = dp(20) })
+            controls.addView(text(if (currentPage == "Live preview") "APPEARANCE" else "CONTROLS", 13).apply { letterSpacing = 0.13f; setTextColor(c.secondary) })
             val body = column()
             controls.addView(body, LinearLayout.LayoutParams(-1, -2))
             if (currentPage !in listOf("Live preview", "About", "Advanced", "Presets", "Saved presets")) {
@@ -162,23 +193,39 @@ class MainActivity : ComponentActivity() {
             }
             panels[currentPage]?.render?.invoke(body)
             if (currentPage == "Live preview") updatePreview()
-            if (Config.snapshot(this).flag("pageMotion")) Motion.enter(body, Config.snapshot(this))
+            studioRows = (0 until body.childCount).map(body::getChildAt)
         }
-        findViewById<ScrollView>(R.id.scroll).post {
-            findViewById<ScrollView>(R.id.scroll).scrollTo(0, 0)
-            scrollListener.onScrollChanged()
+        scroller.post {
+            if (epoch != navigationEpoch) return@post
+            scroller.scrollTo(0, if (returning) dashboardOffset else 0)
+            updateStudioScroll()
+            val entry = if (currentPage == "Home") dashboardCards else listOfNotNull(pageHeading, pageArtwork) + studioRows
+            if (motionConfig.flag("pageMotion")) StudioMotion.enter(entry.filter { it.isShown && it.top < scroller.height }, motionConfig, returning)
         }
+    }
+    private fun updateStudioScroll() {
+        val scroll = findViewById<ScrollView>(R.id.scroll)
+        StudioMotion.scroll(scroll, pageHeading, pageArtwork, dashboardCards, motionConfig)
     }
     private fun changed(key: String, value: Any) {
         val e = Config.prefs(this).edit().putString("preset", "Custom")
         when (value) { is Boolean -> e.putBoolean(key, value); is Int -> e.putInt(key, value); is String -> e.putString(key, value) }
         e.apply()
         presetButton?.text = "Preset: Custom"
+        motionConfig = Config.snapshot(this)
         Config.notify(this)
         updatePreview()
     }
     private fun toggle(parent: LinearLayout, key: String, title: String) {
         parent.addView(MaterialSwitch(this).apply {
+            val c = StudioColors(this@MainActivity)
+            minHeight = dp(62)
+            textSize = 16f
+            setTextColor(c.text)
+            setPadding(dp(2), 0, dp(4), 0)
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            trackTintList = ColorStateList(states, intArrayOf(c.text, c.raised))
+            thumbTintList = ColorStateList(states, intArrayOf(c.background, c.secondary))
             text = title; isChecked = Config.snapshot(this@MainActivity).flag(key)
             setOnCheckedChangeListener { _, value -> changed(key, value) }
         }, LinearLayout.LayoutParams(-1, -2))
@@ -186,16 +233,44 @@ class MainActivity : ComponentActivity() {
     private fun slider(parent: LinearLayout, key: String, title: String, unit: String = " dp") {
         val spec = requireNotNull(Config.numbers[key])
         val value = Config.snapshot(this).number(key)
-        val label = text("$title: $value$unit")
-        parent.addView(label)
-        parent.addView(SeekBar(this).apply {
-            min = spec.low; max = spec.high; progress = value; contentDescription = title
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) { label.text = "$title: $value$unit" }
-                override fun onStopTrackingTouch(bar: SeekBar) { changed(key, bar.progress) }
+        val c = StudioColors(this)
+        val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        bar.addView(text(title, 16), LinearLayout.LayoutParams(0, -2, 1f))
+        val badge = TextView(this).apply {
+            gravity = android.view.Gravity.CENTER
+            setTextColor(c.text)
+            text = "$value$unit"
+            background = shape(c.raised, dp(18).toFloat())
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        bar.addView(badge, LinearLayout.LayoutParams(-2, dp(42)))
+        parent.addView(bar)
+        val slider = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = spec.low.toFloat()
+            valueTo = spec.high.toFloat()
+            stepSize = 1f
+            this.value = value.toFloat()
+            trackHeight = dp(9)
+            thumbRadius = dp(9)
+            trackActiveTintList = ColorStateList.valueOf(c.text)
+            trackInactiveTintList = ColorStateList.valueOf(c.raised)
+            thumbTintList = ColorStateList.valueOf(c.text)
+            contentDescription = title
+            addOnChangeListener { _, step, fromUser ->
+                badge.text = "${step.toInt()}$unit"
+                if (fromUser && !sliderTracking) changed(key, step.toInt())
+            }
+            addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: com.google.android.material.slider.Slider) { sliderTracking = true }
+                override fun onStopTrackingTouch(slider: com.google.android.material.slider.Slider) {
+                    sliderTracking = false
+                    changed(key, slider.value.toInt())
+                }
             })
-        }, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        badge.contentDescription = "Reset $title to default"
+        badge.setOnClickListener { slider.value = spec.default.toFloat(); changed(key, spec.default) }
+        parent.addView(slider, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(8) })
     }
     private fun input(parent: LinearLayout, key: String, title: String) {
         val layout = TextInputLayout(this).apply { hint = title; setPadding(0, dp(6), 0, dp(6)) }
@@ -209,12 +284,33 @@ class MainActivity : ComponentActivity() {
         parent.addView(layout, LinearLayout.LayoutParams(-1, -2))
     }
     private fun choice(parent: LinearLayout, key: String, title: String, options: Array<String>) {
-        val b = button(parent, "$title: ${options[Config.snapshot(this).number(key).coerceIn(options.indices)]}") {}
-        b.setOnClickListener {
-            MaterialAlertDialogBuilder(this).setTitle(title).setSingleChoiceItems(options, Config.snapshot(this).number(key)) { dialog, which ->
-                changed(key, which); b.text = "$title: ${options[which]}"; dialog.dismiss()
-            }.setNegativeButton("Cancel", null).show()
+        parent.addView(text(title, 16))
+        val c = StudioColors(this)
+        val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this)
+        strip.addView(row)
+        val chips = mutableListOf<MaterialButton>()
+        fun select(index: Int) {
+            chips.forEachIndexed { i, chip ->
+                val selected = i == index
+                chip.isSelected = selected
+                chip.backgroundTintList = ColorStateList.valueOf(if (selected) c.text else c.raised)
+                chip.setTextColor(if (selected) c.background else c.text)
+            }
+            chips.getOrNull(index)?.let { chip -> strip.post { strip.smoothScrollTo((chip.left - (strip.width - chip.width) / 2).coerceAtLeast(0), 0) } }
         }
+        options.forEachIndexed { index, label ->
+            val chip = MaterialButton(this).apply {
+                text = label
+                isAllCaps = false
+                cornerRadius = dp(16)
+                setOnClickListener { select(index); changed(key, index) }
+            }
+            chips.add(chip)
+            row.addView(chip, LinearLayout.LayoutParams(-2, dp(53)).apply { marginEnd = dp(7) })
+        }
+        parent.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        select(Config.snapshot(this).number(key))
     }
     private fun color(parent: LinearLayout, key: String, title: String) {
         val selected = runCatching { android.graphics.Color.parseColor(Config.snapshot(this).value(key)) }.getOrDefault(android.graphics.Color.WHITE)
@@ -352,6 +448,8 @@ class MainActivity : ComponentActivity() {
             toggle(body, "replayScroll", "Replay when rows return to view")
             toggle(body, "pressMotion", "Soft press animation")
             toggle(body, "pageMotion", "Animate app pages and Settings subpages")
+            choice(body, "studioTransition", "Studio transitions", arrayOf("Off", "Depth", "Hinge", "Stack"))
+            choice(body, "studioScroll", "Studio scroll response", arrayOf("Off", "Gentle", "Elastic"))
             choice(body, "motionStyle", "Entry style", arrayOf("None", "Fade", "Slide", "Spring"))
             slider(body, "motionDuration", "Animation duration", " ms")
             slider(body, "motionDistance", "Slide distance")
@@ -359,7 +457,8 @@ class MainActivity : ComponentActivity() {
             toggle(body, "respectPowerSaver", "Pause motion and GIF in battery saver")
             val sample = text("Motion preview", 23).apply { setPadding(dp(20), dp(24), dp(20), dp(24)); background = shape(StudioColors(this@MainActivity).surface, dp(24).toFloat()) }
             body.addView(sample)
-            button(body, "Replay preview") { Motion.enter(sample, Config.snapshot(this)) }
+            button(body, "Replay Studio transition") { StudioMotion.enter(listOf(sample), Config.snapshot(this), false) }
+            button(body, "Replay Settings entry") { Motion.enter(sample, Config.snapshot(this)) }
         }
         section("Advanced") { body ->
             toggle(body, "master", "Enable customization")
@@ -371,7 +470,7 @@ class MainActivity : ComponentActivity() {
         }
         section("About") { body ->
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
-            body.addView(text("Settings Canvas 1.2.0", 26))
+            body.addView(text("Settings Canvas 1.3.0", 26))
             body.addView(text("""Built for Vector and Android 15 Settings.
 Kotlin · Native Android Views · Xposed API 82
 
@@ -461,7 +560,7 @@ Changes save live. The header scrolls away with the page.""", 15))
         val styler = RowStyler()
         listOf("Network & internet" to "Mobile, Wi-Fi, hotspot", "Connected devices" to "Bluetooth, pairing").forEachIndexed { i, (title, summary) ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-            val icon = ImageView(this).apply { id = android.R.id.icon; setImageResource(if (i == 0) android.R.drawable.ic_menu_share else android.R.drawable.ic_menu_manage) }
+            val icon = ImageView(this).apply { id = android.R.id.icon; setImageResource(if (i == 0) R.drawable.studio_wifi else R.drawable.studio_bluetooth) }
             row.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(14) })
             row.addView(column().apply {
                 addView(TextView(this@MainActivity).apply { id = android.R.id.title; text = title })
@@ -493,7 +592,6 @@ Changes save live. The header scrolls away with the page.""", 15))
     override fun onDestroy() {
         val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
         if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)
-        studioMotion.clear()
         if (::previewHeader.isInitialized) previewHeader.clearImages()
         Images.release(banner); Images.release(avatar)
         worker.shutdown(); super.onDestroy()

@@ -1,0 +1,6 @@
+<resources>
+    <color name="studio_ink">#F4F4F4</color>
+    <color name="studio_paper">#080808</color>
+    <color name="studio_panel">#242424</color>
+    <color name="studio_muted">#ABABAB</color>
+</resources>
