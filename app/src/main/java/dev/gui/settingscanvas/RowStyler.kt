@@ -55,6 +55,7 @@ class RowStyler {
             if (v is ImageView) { v.setImageDrawable(s.image); v.imageTintList = s.tint; if (s.scaleType != null) v.scaleType = s.scaleType }
         }
     }
+    fun invalidate(row: View) { signatures.remove(row) }
     fun restoreRow(row: View, text: Boolean = true) {
         fun visit(v: View) { restore(v, text); if (v is ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i)) }
         visit(row)

@@ -60,13 +60,12 @@ class SettingsHook : IXposedHookLoadPackage {
         runCatching {
             val adapter = XposedHelpers.findClass("androidx.preference.PreferenceGroupAdapter", param.classLoader)
             XposedBridge.hookAllMethods(adapter, "onBindViewHolder", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
+                override fun afterHookedMethod(param: MethodHookParam) {
                     runCatching {
                         val row = XposedHelpers.getObjectField(param.args[0], "itemView") as View
-                        sessions.values.toList().forEach { it.beforeBind(row) }
+                        sessions.values.toList().forEach { it.rowBound(row) }
                     }
                 }
-                override fun afterHookedMethod(param: MethodHookParam) { sessions.values.toList().forEach { it.scheduleRows() } }
             })
         }.onFailure { XposedBridge.log(it) }
     }
@@ -104,7 +103,7 @@ class SettingsHook : IXposedHookLoadPackage {
             override fun onChange(selfChange: Boolean) { main.removeCallbacks(reloadTask); main.postDelayed(reloadTask, 180) }
         }
         private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
-            if (loaded) runCatching { applyLayout(); applyRows(); requestImages() }
+            if (loaded) runCatching { applyLayout(); scheduleRows(); requestImages() }
         }
         private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { header?.updatePlayback(resumed); scheduleRows() }
         fun start() {
@@ -130,7 +129,7 @@ class SettingsHook : IXposedHookLoadPackage {
                         revision++
                         runCatching {
                             if (!b.flag("master")) restore()
-                            else { applyLayout(); rebuildHeader(); applyRows(); requestImages() }
+                            else { applyLayout(); rebuildHeader(); scheduleRows(); requestImages() }
                         }.onFailure { XposedBridge.log(it) }
                     }.onFailure { XposedBridge.log(it) }
                 }
@@ -276,7 +275,9 @@ class SettingsHook : IXposedHookLoadPackage {
             val list = find("recycler_view") as? ViewGroup ?: return
             val adapter = adapter(list) ?: return
             val count = runCatching { XposedHelpers.callMethod(adapter, "getItemCount") as Int }.getOrDefault(0)
+            if (runCatching { XposedHelpers.callMethod(list, "isComputingLayout") as Boolean }.getOrDefault(true)) { scheduleRows(); return }
             reorder(adapter, count)
+            if (orderedRevision == revision && runCatching { XposedHelpers.callMethod(list, "hasPendingAdapterUpdates") as Boolean }.getOrDefault(false)) { scheduleRows(); return }
             val margin = activity.dp(config.number("cardMargin"))
             val saved = paddings[list] ?: intArrayOf(list.paddingLeft, list.paddingTop, list.paddingRight, list.paddingBottom)
             padding(list, margin, saved[1], margin, saved[3])
@@ -319,8 +320,8 @@ class SettingsHook : IXposedHookLoadPackage {
             }
             header?.updatePlayback(resumed)
         }
-        fun beforeBind(row: View) { scrollMotion.reset(row); styler.restoreRow(row) }
-        fun scheduleRows() { if (!closed) { main.removeCallbacks(rowsTask); main.post(rowsTask) } }
+        fun rowBound(row: View) { styler.invalidate(row); scheduleRows() }
+        fun scheduleRows() { if (!closed) { main.removeCallbacks(rowsTask); main.postDelayed(rowsTask, 32) } }
         fun playback(active: Boolean) { resumed = active; header?.updatePlayback(active) }
         fun animatePage(page: Activity) {
             if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config)) return

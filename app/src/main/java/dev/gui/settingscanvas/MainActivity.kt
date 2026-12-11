@@ -149,6 +149,17 @@ class MainActivity : ComponentActivity() {
             controls.addView(text(currentPage, 28))
             val body = column()
             controls.addView(body, LinearLayout.LayoutParams(-1, -2))
+            if (currentPage !in listOf("Live preview", "About", "Advanced", "Presets", "Saved presets")) {
+                val preview = column().apply { visibility = View.GONE }
+                button(body, "Show / hide live preview") {
+                    preview.visibility = if (preview.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    if (preview.visibility == View.VISIBLE) updatePreview() else previewHeader.updatePlayback(false)
+                }
+                previewHeader = HomeHeader(this)
+                previewRows = column()
+                preview.addView(previewHeader); preview.addView(previewRows)
+                body.addView(preview)
+            }
             panels[currentPage]?.render?.invoke(body)
             if (currentPage == "Live preview") updatePreview()
             if (Config.snapshot(this).flag("pageMotion")) Motion.enter(body, Config.snapshot(this))
@@ -424,7 +435,7 @@ Changes save live. The header scrolls away with the page.""", 15))
         }
     }
     private fun updatePreview() {
-        if (!::previewHeader.isInitialized || isDestroyed || currentPage != "Live preview") return
+        if (!::previewHeader.isInitialized || isDestroyed || currentPage == "Home" || !previewHeader.isShown) return
         val b = Config.snapshot(this)
         val width = (resources.displayMetrics.widthPixels - dp(64 + b.number("margin") * 2)).coerceAtLeast(dp(120))
         val height = dp(b.number("height"))
