@@ -18,14 +18,14 @@ internal enum class TransitionStyle(val label: String) {
 }
 
 internal data class TransitionOptions(
-    val style: TransitionStyle, val radius: Float, val stiffness: Float, val damping: Float
+    val style: TransitionStyle, val radius: Float, val stiffness: Float, val damping: Float, val adaptive: Boolean = true
 ) {
     companion object {
         fun read(config: Bundle) = TransitionOptions(
             TransitionStyle.entries.getOrElse(config.number("transitionStyle")) { TransitionStyle.NONE },
             config.number("blurIntensity") * 0.45f,
             config.number("springStiffness").toFloat(),
-            config.number("springDamping") / 100f
+            config.number("springDamping") / 100f, config.flag("adaptiveEffects")
         )
     }
 }
@@ -34,6 +34,7 @@ internal data class TouchFocus(val x: Float = 0.5f, val y: Float = 0.5f)
 
 internal class TransitionEngine(view: View, private val options: TransitionOptions, private val touch: TouchFocus = TouchFocus()) {
     private val target = WeakReference(view)
+    private val budget = PerformanceBudget(view.context)
     private val originalX = view.translationX
     private val originalY = view.translationY
     private val scaleX = view.scaleX
@@ -94,12 +95,13 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
             scrim.setBounds(0, 0, view.width, view.height)
             scrim.color = Color.argb((48 * p).toInt(), 0, 0, 0)
         }
+        val radius = options.radius * when (budget.tier(options.adaptive)) { 2 -> 0f; 1 -> 0.5f; else -> 1f }
         if (Build.VERSION.SDK_INT >= 35 && !shaderFailed && view.isHardwareAccelerated) {
-            if (p <= 0.005f) clearBlur(view)
-            else if (options.radius > 0f && width > 0f && height > 0f) {
+            if (p <= 0.005f || radius == 0f) clearBlur(view)
+            else if ( width > 0f && height > 0f) {
                 runCatching {
                     val instance = shader ?: ProgressiveBlurShader().also { shader = it }
-                    view.setRenderEffect(instance.effect(options.style, p, options.radius, view.width, view.height, touch.x, touch.y))
+                    view.setRenderEffect(instance.effect(options.style, p, radius, view.width, view.height, touch.x, touch.y))
                     effectSet = true
                 }.onFailure {
                     shaderFailed = true

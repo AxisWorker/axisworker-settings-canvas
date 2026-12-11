@@ -34,6 +34,8 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private val scrollChanged = android.view.ViewTreeObserver.OnScrollChangedListener { nextScan = 0L }
     private val headings = LinkedHashMap<TextView, TitleInk>()
     private val keepClear = ArrayList<View>(40)
+    private val budget = PerformanceBudget(host.context)
+    private var loadTier = 0
     private val density = host.resources.displayMetrics.density
     private val random = Random(524)
     private val particles = List(96) { Particle(random.nextFloat(), random.nextFloat(), 0.52f + random.nextFloat(), 0.55f + random.nextFloat()) }
@@ -103,7 +105,12 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             return
         }
         val now = SystemClock.uptimeMillis()
-        val fps = if (config.flag("fxThirty")) 33L else 16L
+        loadTier = budget.tier(config.flag("adaptiveEffects"))
+        val fps = when {
+            loadTier == 2 -> 66L
+            loadTier == 1 || config.flag("fxThirty") -> 33L
+            else -> 16L
+        }
         if (lastFrame != 0L) clock += (now - lastFrame).coerceAtMost(85L) / 1000f
         lastFrame = now
         val useAtmosphereOverlay = config.number("fxAtmosphere") != 0 && fieldSurface == null
@@ -172,7 +179,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             val entry = it.next()
             if (entry.key !in titles) { restore(entry.key, entry.value); it.remove() }
         }
-        val style = config.number("fxTitles")
+        val style = if (config.flag("highContrast")) 0 else config.number("fxTitles")
         if (style == 0) return
         val a = ink("fxTitleStart", 0xFFE2EEFF.toInt())
         val b = ink("fxTitleEnd", 0xFF9DAEF7.toInt())
@@ -206,14 +213,14 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         val style = config.number("fxAtmosphere")
         val width = w.toFloat()
         val height = h.toFloat()
-        if (!started || !eligible() || style == 0 || width <= 0f || height <= 0f) return
+        if (!started || !eligible() || config.flag("highContrast") || style == 0 || width <= 0f || height <= 0f) return
         val color = ink("fxAtmosphereColor", 0xFFB9D8FF.toInt())
         val alpha = config.number("fxOpacity") * 255 / 100
         val travel = clock * speed()
         val direction = when (config.number("fxDirection")) { 1 -> -1f; 2 -> 0f; else -> 1f }
         canvas.save()
         if (protectContent) for (view in keepClear) if (place(view, target)) canvas.clipOutRect(target)
-        for (i in 0 until minOf(particles.size, config.number("fxDensity"))) {
+        for (i in 0 until minOf(particles.size, config.number("fxDensity"), if (loadTier == 2) 12 else if (loadTier == 1) 36 else 96)) {
             val p = particles[i]
             val size = p.size * config.number("fxSize") * density
             val wobble = sin(travel * (0.4f + p.speed) + p.y * 6) * config.number("fxDrift") * density

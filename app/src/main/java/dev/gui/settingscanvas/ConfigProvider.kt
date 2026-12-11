@@ -22,8 +22,23 @@ class ConfigProvider : ContentProvider() {
     }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         checkCaller()
-        require(method == "snapshot")
-        return Config.snapshot(requireNotNull(context))
+        val c = requireNotNull(context)
+        if (method == "recovery" && Binder.getCallingUid() != Process.myUid()) {
+            val p = Config.prefs(c)
+            synchronized(this) {
+                val since = p.getLong("recoverySince", 0)
+                val now = System.currentTimeMillis()
+                if (since == 0L) p.edit().putLong("recoverySince", now).apply()
+                else if (p.getBoolean("master", true)) {
+                    val crash = extras?.getLong("oldestCrash") ?: 0L
+                    if (crash > since && now - crash in 0..600_000L) {
+                    p.edit().putBoolean("master", false).putBoolean("recoveryActive", true).apply()
+                        Config.notify(c)
+                    }
+                }
+            }
+        } else require(method == "snapshot")
+        return Config.snapshot(c)
     }
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         checkCaller()
@@ -32,6 +47,7 @@ class ConfigProvider : ContentProvider() {
         val file = when (uri) {
             Config.IMAGE -> File(c.filesDir, "image.original").takeIf { it.exists() } ?: File(c.filesDir, "header.png")
             Config.WALLPAPER -> File(c.filesDir, "wallpaper.original")
+            Config.FONT -> File(c.filesDir, "custom-font.original")
             Config.AVATAR -> File(c.filesDir, "avatar.original")
             else -> throw FileNotFoundException("Unknown endpoint")
         }

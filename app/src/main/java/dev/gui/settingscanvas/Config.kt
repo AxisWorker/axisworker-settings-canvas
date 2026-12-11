@@ -10,8 +10,9 @@ object Config {
     val IMAGE: Uri = Uri.parse("content://$AUTHORITY/image")
     val AVATAR: Uri = Uri.parse("content://$AUTHORITY/avatar")
     val WALLPAPER: Uri = Uri.parse("content://$AUTHORITY/wallpaper")
+    val FONT: Uri = Uri.parse("content://$AUTHORITY/font")
     val flags = linkedMapOf(
-        "master" to true, "customHomepage" to true, "enabled" to true,
+        "master" to true, "adaptiveEffects" to true, "highContrast" to false, "customHomepage" to true, "enabled" to true,
         "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
         "hideSearch" to false, "hideAvatar" to false, "showBannerTitle" to true,
         "cards" to true, "groupCards" to true, "coloredIcons" to true,
@@ -39,7 +40,7 @@ object Config {
         "rowPadding" to Number(16, 8, 32), "titleSize" to Number(19, 14, 26),
         "summarySize" to Number(14, 10, 20), "iconSize" to Number(42, 28, 60),
         "iconShape" to Number(0, 0, 2), "bannerAlign" to Number(1, 0, 2),
-        "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3),
+        "font" to Number(1, 0, 4), "cardBorder" to Number(0, 0, 3),
         "settingsScroll" to Number(5, 0, 5), "settingsPageMotion" to Number(3, 0, 4),
         "scrollIntensity" to Number(65, 10, 100), "scrollSettling" to Number(55, 0, 100),
         "idleStyle" to Number(0, 0, 4), "idleIntensity" to Number(48, 10, 100),
@@ -84,6 +85,7 @@ object Config {
         flags.forEach { (k, v) -> putBoolean(k, p.getBoolean(k, v)) }
         numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
         strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
+        putLong("fontVersion", p.getLong("fontVersion", 0))
         putLong("wallpaperVersion", p.getLong("wallpaperVersion", 0))
         putLong("imageVersion", p.getLong("imageVersion", 0))
         putLong("avatarVersion", p.getLong("avatarVersion", 0))

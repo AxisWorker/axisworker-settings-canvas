@@ -23,6 +23,28 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var history: StudioHistory
+    private var apkVersion = 0L
+    private var comparing = false
+    private var skipHistory = false
+    private val historyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in Config.flags || key in Config.numbers || key in Config.strings) {
+            val next = StudioState.json(Config.snapshot(this))
+            if (!skipHistory && !(key == "master" && Config.prefs(this).getBoolean("recoveryActive", false))) history.record(next)
+            worker.execute { runCatching { StudioState.save(applicationContext, next, apkVersion) } }
+        }
+    }
+    private val pickFont = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) worker.execute {
+            val result = runCatching { StudioFonts.import(this, uri) }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    if (result.isSuccess) showPage("Icons and typography")
+                    else toast("Choose a valid TTF or OTF font under 12 MB")
+                }
+            }
+        }
+    }
     private var pickingAvatar = false
     private var pickingWallpaper = false
     private var previewWallpaper: android.graphics.Bitmap? = null
@@ -104,7 +126,22 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val openingState = StudioState.json(Config.snapshot(this))
+        val upgradingLegacy = Config.prefs(this).getInt("schema", 0) >= 2
         Config.initialize(this)
+        history = StudioHistory(this)
+        apkVersion = StudioState.version(this).longVersionCode
+        val checkpoint = history.current
+        worker.execute {
+            runCatching {
+                if (upgradingLegacy && StudioState.read(StudioState.checkpoint(this)) == null &&
+                    StudioState.read(StudioState.previous(this)) == null) {
+                    StudioState.write(StudioState.previous(this), JSONObject().put("appearance", openingState))
+                }
+                StudioState.prepare(this, checkpoint, apkVersion)
+            }
+        }
+        Config.prefs(this).registerOnSharedPreferenceChangeListener(historyListener)
         pickingAvatar = state?.getBoolean("pickingAvatar") ?: false
         pickingWallpaper = state?.getBoolean("pickingWallpaper") ?: false
         setContentView(R.layout.activity_main)
@@ -129,6 +166,7 @@ class MainActivity : ComponentActivity() {
     private fun button(parent: LinearLayout, title: String, action: () -> Unit): MaterialButton {
         val b = MaterialButton(this).apply {
             val c = StudioColors(this@MainActivity)
+            tag = title
             text = title; isAllCaps = false; cornerRadius = dp(20)
             backgroundTintList = ColorStateList.valueOf(c.raised); setTextColor(c.text)
             setPadding(dp(16), dp(6), dp(16), dp(6)); minHeight = dp(52)
@@ -141,6 +179,7 @@ class MainActivity : ComponentActivity() {
         panels[title] = Panel(title, content)
     }
     private fun showPage(page: String) {
+        comparing = false
         transitionPreview?.close()
         transitionPreview = null
         demoMotion?.active(false)
@@ -182,11 +221,20 @@ class MainActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         if (currentPage == "Home") {
             controls.addView(text("Studio", 48))
+            if (Config.prefs(this).getBoolean("recoveryActive", false)) {
+                controls.addView(text("Recovery mode paused customization after three consecutive Settings crashes. You can re-enable it below.", 15))
+            }
+            button(controls, "Find a control") { searchControls() }
             toggle(controls, "master", "Enable customization")
             val dashboard = StudioDashboard(this, { showPage(it) }, { restartSettings(it) })
             dashboard.render(controls)
             dashboardCards = dashboard.animated
         } else {
+            val historyRow = LinearLayout(this)
+            val undo = button(historyRow, "Undo") { replayEdit(history.undo()) }
+            val redo = button(historyRow, "Redo") { replayEdit(history.redo()) }
+            listOf(undo, redo).forEach { it.layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+            controls.addView(historyRow)
             val heading = text(currentPage, 38).apply { setPadding(0, dp(20), 0, dp(16)) }
             pageHeading = heading
             controls.addView(heading)
@@ -225,6 +273,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun changed(key: String, value: Any) {
         val e = Config.prefs(this).edit().putString("preset", "Custom")
+        if (key == "master" && value == true) e.putBoolean("recoveryActive", false)
+            .putLong("recoverySince", System.currentTimeMillis())
         when (value) { is Boolean -> e.putBoolean(key, value); is Int -> e.putInt(key, value); is String -> e.putString(key, value) }
         e.apply()
         presetButton?.text = "Preset: Custom"
@@ -245,6 +295,7 @@ class MainActivity : ComponentActivity() {
             val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
             trackTintList = ColorStateList(states, intArrayOf(c.text, c.raised))
             thumbTintList = ColorStateList(states, intArrayOf(c.background, c.secondary))
+            tag = title
             text = title; isChecked = Config.snapshot(this@MainActivity).flag(key)
             setOnCheckedChangeListener { _, value -> changed(key, value) }
         }, LinearLayout.LayoutParams(-1, -2))
@@ -253,7 +304,7 @@ class MainActivity : ComponentActivity() {
         val spec = requireNotNull(Config.numbers[key])
         val value = Config.snapshot(this).number(key)
         val c = StudioColors(this)
-        val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL; tag = title }
         bar.addView(text(title, 16), LinearLayout.LayoutParams(0, -2, 1f))
         val badge = TextView(this).apply {
             gravity = android.view.Gravity.CENTER
@@ -295,7 +346,7 @@ class MainActivity : ComponentActivity() {
         parent.addView(slider, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(8) })
     }
     private fun input(parent: LinearLayout, key: String, title: String) {
-        val layout = TextInputLayout(this).apply { hint = title; setPadding(0, dp(6), 0, dp(6)) }
+        val layout = TextInputLayout(this).apply { tag = title; hint = title; setPadding(0, dp(6), 0, dp(6)) }
         val edit = TextInputEditText(this).apply { setSingleLine(); setText(Config.snapshot(this@MainActivity).value(key)) }
         layout.addView(edit)
         edit.addTextChangedListener(object : TextWatcher {
@@ -306,7 +357,7 @@ class MainActivity : ComponentActivity() {
         parent.addView(layout, LinearLayout.LayoutParams(-1, -2))
     }
     private fun choice(parent: LinearLayout, key: String, title: String, options: Array<String>) {
-        parent.addView(text(title, 16))
+        parent.addView(text(title, 16).apply { tag = title })
         val c = StudioColors(this)
         val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val row = LinearLayout(this)
@@ -370,6 +421,18 @@ class MainActivity : ComponentActivity() {
             previewRows = column()
             val stage = column()
             stage.addView(previewHeader); stage.addView(previewRows)
+            button(body, "Hold for before / after") {
+                comparing = !comparing
+                updatePreview()
+            }.apply {
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> { comparing = true; updatePreview(); true }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { comparing = false; updatePreview(); true }
+                        else -> true
+                    }
+                }
+            }
             body.addView(stage)
             body.addView(text("Preview uses your chosen image, colors and typography. Native categories remain those supplied by your ROM.", 12))
         }
@@ -389,6 +452,12 @@ class MainActivity : ComponentActivity() {
             toggle(body, "hideScrollBar", "Hide homepage scroll bar")
         }
         section("Search and avatar") { body ->
+            button(body, "Find in Android Settings") {
+                SettingsLinks.show(this) {
+                    runCatching { startActivity(Intent("android.settings.APP_SEARCH_SETTINGS").setPackage("com.android.settings")) }
+                        .onFailure { toast("Native search is unavailable on this ROM") }
+                }
+            }
             toggle(body, "hideSearch", "Hide search")
             input(body, "searchHint", "Search placeholder")
             slider(body, "searchHeight", "Search height")
@@ -420,6 +489,17 @@ class MainActivity : ComponentActivity() {
             toggle(body, "bannerShadow", "Device name text shadow")
         }
         section("Cards and layout") { body ->
+            button(body, "Card density presets") {
+                val names = arrayOf("Comfortable", "Compact", "Spacious")
+                val dimensions = listOf(listOf(76, 16, 18, 24, 2), listOf(60, 12, 9, 14, 1), listOf(94, 22, 28, 32, 4))
+                MaterialAlertDialogBuilder(this).setTitle("Card density").setItems(names) { _, index ->
+                    val values = JSONObject().put("preset", "Custom")
+                    listOf("rowHeight", "rowPadding", "groupGap", "cardRadius", "rowGap")
+                        .zip(dimensions[index]).forEach { (key, amount) -> values.put(key, amount) }
+                    StudioState.apply(this, values)
+                    showPage("Cards and layout")
+                }.show()
+            }
             toggle(body, "cards", "Rounded cards")
             toggle(body, "groupCards", "Group related categories")
             toggle(body, "hideEmptyRows", "Remove empty separators")
@@ -440,12 +520,36 @@ class MainActivity : ComponentActivity() {
             toggle(body, "whiteIcons", "White icon glyphs")
             slider(body, "iconSize", "Icon size")
             choice(body, "iconShape", "Icon background", arrayOf("Circle", "Squircle", "Soft square"))
-            choice(body, "font", "Font family", arrayOf("System", "Rounded", "Medium", "Condensed"))
+            choice(body, "font", "Font family", arrayOf("System", "Rounded", "Medium", "Condensed", "Imported"))
+            button(body, "Import TTF or OTF font") { pickFont.launch("*/*") }
             slider(body, "titleSize", "Category title size", " sp")
             slider(body, "summarySize", "Category summary size", " sp")
             toggle(body, "boldTitles", "Bold category titles")
         }
         section("Colors") { body ->
+            toggle(body, "highContrast", "High contrast")
+            button(body, "Check text contrast") { showContrast() }
+            button(body, "Extract accent from background image") {
+                worker.execute {
+                    val accent = runCatching {
+                        Images.wallpaper(this)?.let { bitmap ->
+                            try { android.app.WallpaperColors.fromBitmap(bitmap).primaryColor.toArgb() }
+                            finally { bitmap.recycle() }
+                        } ?: getSystemService(android.app.WallpaperManager::class.java)
+                            ?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb()
+                    }.getOrNull()
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            if (accent == null) toast("Choose a background image first")
+                            else {
+                                StudioState.apply(this, JSONObject().put("preset", "Custom").put("useCustomColors", true)
+                                    .put("accentColor", String.format(java.util.Locale.ROOT, "#%06X", accent and 0xFFFFFF)))
+                                showPage("Colors")
+                            }
+                        }
+                    }
+                }
+            }
             button(body, "Apply monochrome palette") {
                 val e = Config.prefs(this).edit()
                 e.putBoolean("useCustomColors", true).putBoolean("followSystem", false)
@@ -497,6 +601,7 @@ class MainActivity : ComponentActivity() {
             addEffectsDemo(body)
             toggle(body, "fxEnabled", "Enable effects in Settings")
             choice(body, "fxScope", "Apply to", arrayOf("Homepage", "Homepage and subpages", "Subpages only"))
+            toggle(body, "adaptiveEffects", "Adaptive performance")
             toggle(body, "fxThirty", "Limit effects to 30 frames per second")
             body.addView(text("ATMOSPHERE", 13).apply { letterSpacing = 0.12f })
             choice(body, "fxAtmosphere", "Background particles", EffectsScene.atmosphere)
@@ -604,7 +709,7 @@ class MainActivity : ComponentActivity() {
         }
         section("About") { body ->
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
-            body.addView(text("Settings Canvas 1.5.0", 26))
+            body.addView(text("Settings Canvas ${StudioState.version(this).versionName}", 26))
             body.addView(text("""Built for Vector and Android 15 Settings.
 Kotlin · Native Android Views · Xposed API 82
 
@@ -614,6 +719,21 @@ Changes save live. The header scrolls away with the page.""", 15))
             button(body, "Source code") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/AxisWorker/axisworker-settings-canvas"))) }
         }
         section("Saved presets") { body ->
+            button(body, "Restore pre-update appearance") {
+                worker.execute {
+                    val before = StudioState.read(StudioState.previous(this))?.optJSONObject("appearance")
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            if (before == null) toast("No pre-update backup is available")
+                            else MaterialAlertDialogBuilder(this).setTitle("Restore pre-update appearance?")
+                                .setNegativeButton("Cancel", null).setPositiveButton("Restore") { _, _ ->
+                                    StudioState.apply(this, before)
+                                    showPage("Saved presets")
+                                }.show()
+                        }
+                    }
+                }
+            }
             button(body, "Save current style") { saveStyle() }
             val saved = runCatching { JSONObject(Config.prefs(this).getString("savedStyles", "{}")) }.getOrDefault(JSONObject())
             saved.keys().asSequence().toList().sorted().forEach { name ->
@@ -854,9 +974,91 @@ Changes save live. The header scrolls away with the page.""", 15))
             runOnUiThread { if (!isDestroyed) updatePreview() }
         }
     }
+    private fun previewConfig(): Bundle {
+        val current = Config.snapshot(this)
+        if (!comparing) return current
+        return Bundle().apply {
+            putBoolean("useCustomColors", false)
+            putBoolean("followSystem", true)
+            putBoolean("showSubtitle", false)
+            putBoolean("enabled", false)
+            putBoolean("hideAvatar", true)
+            putBoolean("timeGreeting", false)
+            putBoolean("cards", false)
+            putBoolean("coloredIcons", false)
+            putString("title", "Settings")
+            putInt("font", 0)
+        }
+    }
+
+    private fun replayEdit(state: JSONObject?) {
+        if (state == null) {
+            toast("No changes in this direction")
+            return
+        }
+        skipHistory = true
+        try { StudioState.apply(this, state) } finally { skipHistory = false }
+        showPage(currentPage)
+    }
+
+    private fun searchControls() {
+        val query = EditText(this).apply { hint = "Search controls"; setSingleLine() }
+        val results = column()
+        val body = column().apply {
+            setPadding(dp(16), 0, dp(16), 0)
+            addView(query)
+            addView(ScrollView(this@MainActivity).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(280)))
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Find a control").setView(body).setNegativeButton("Close", null).create()
+        fun refresh() {
+            results.removeAllViews()
+            val term = query.text.toString().trim().lowercase()
+            if (term.isEmpty()) return
+            val words = term.split(Regex("\\s+"))
+            StudioControlIndex.entries.asSequence().filter { (page, title) ->
+                words.all { it in "$page $title".lowercase() }
+            }.take(24).forEach { (page, title) ->
+                button(results, "$title · $page") {
+                    dialog.dismiss()
+                    showPage(page)
+                    val scroll = findViewById<ScrollView>(R.id.scroll)
+                    scroll.post {
+                        val target = controls.findViewWithTag<View>(title) ?: return@post
+                        val rect = android.graphics.Rect()
+                        target.getDrawingRect(rect)
+                        scroll.offsetDescendantRectToMyCoords(target, rect)
+                        scroll.smoothScrollTo(0, rect.top)
+                    }
+                }
+            }
+            if (results.childCount == 0) results.addView(text("No matching controls"))
+        }
+        query.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refresh()
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        dialog.show()
+    }
+
+    private fun showContrast() {
+        val options = Config.snapshot(this)
+        val palette = Palette(this, options)
+        val pairs = listOf("Title on page" to (palette.title to palette.page),
+            "Title on card" to (palette.title to palette.card), "Summary on card" to (palette.summary to palette.card),
+            "Text on search" to (palette.summary to palette.search))
+        val report = pairs.joinToString("\n") { (label, colors) ->
+            val ratio = androidx.core.graphics.ColorUtils.calculateContrast(colors.first, colors.second or android.graphics.Color.BLACK)
+            val result = if (ratio >= 4.5) "Pass" else if (ratio >= 3) "Low" else "Very low"
+            String.format(java.util.Locale.ROOT, "%s  %.2f:1 · %s", label, ratio, result)
+        }
+        MaterialAlertDialogBuilder(this).setTitle("Text contrast").setMessage("$report\n\nTarget 4.5:1. This checks solid palette colors.")
+            .setPositiveButton("OK", null).show()
+    }
+
     private fun updatePreview() {
         if (!::previewHeader.isInitialized || isDestroyed || currentPage == "Home" || !previewHeader.isShown) return
-        val b = Config.snapshot(this)
+        val b = previewConfig()
         val width = (resources.displayMetrics.widthPixels - dp(64 + b.number("margin") * 2)).coerceAtLeast(dp(120))
         val height = dp(b.number("height"))
         val key = "${b.getLong("wallpaperVersion")}:${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}"
@@ -874,7 +1076,7 @@ Changes save live. The header scrolls away with the page.""", 15))
                     previewHeader.clearImages()
                     Images.release(banner); Images.release(avatar)
                     banner = picture; avatar = face; previewWallpaper = background
-                    if (currentPage != "Home" && previewHeader.isShown) renderPreview(Config.snapshot(this))
+                    if (currentPage != "Home" && previewHeader.isShown) renderPreview(previewConfig())
                 }
             }
         }
@@ -882,7 +1084,7 @@ Changes save live. The header scrolls away with the page.""", 15))
     private fun renderPreview(b: Bundle) {
         previewHeader.bind(b, banner, avatar)
         val page = Palette(this, b).page
-        val photo = previewWallpaper?.takeIf { b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0 }
+        val photo = previewWallpaper?.takeIf { !b.flag("highContrast") && b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0 }
         val holder = previewHeader.parent as? View
         holder?.background = photo?.let { HomepageWallpaper(it, page, b.number("wallpaperDim"), b.number("wallpaperFit")) }
         previewHeader.setBackgroundColor(if (photo == null) page else android.graphics.Color.TRANSPARENT)
@@ -921,6 +1123,7 @@ Changes save live. The header scrolls away with the page.""", 15))
     override fun onResume() { super.onResume(); demoEffects?.active(true); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
     override fun onPause() { transitionPreview?.close(); demoEffects?.active(false); demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
     override fun onDestroy() {
+        Config.prefs(this).unregisterOnSharedPreferenceChangeListener(historyListener)
         val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
         if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)
         if (::previewHeader.isInitialized) previewHeader.clearImages()

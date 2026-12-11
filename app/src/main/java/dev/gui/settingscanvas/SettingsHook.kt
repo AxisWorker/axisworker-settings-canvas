@@ -198,6 +198,7 @@ class SettingsHook : IXposedHookLoadPackage {
         private var resumed = true
         private var revision = 0
         private var loadGeneration = 0
+        private var recoveryChecked = false
         private var config = Bundle()
         private var loaded = false
         private var header: HomeHeader? = null
@@ -256,7 +257,21 @@ class SettingsHook : IXposedHookLoadPackage {
         private fun load() {
             if (closed) return
             val ticket = ++loadGeneration
+            val checkRecovery = !recoveryChecked
+            recoveryChecked = true
             io.execute {
+                if (checkRecovery) runCatching {
+                    val exits = activity.getSystemService(android.app.ActivityManager::class.java)
+                        ?.getHistoricalProcessExitReasons(activity.packageName, 0, 3).orEmpty()
+                    val oldestCrash = exits.lastOrNull()?.timestamp ?: 0L
+                    val consecutive = exits.size == 3 && exits.all {
+                        it.processName == "com.android.settings" && (it.reason == android.app.ApplicationExitInfo.REASON_CRASH ||
+                            it.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE)
+                    } && System.currentTimeMillis() - oldestCrash in 0..600_000L
+                    activity.contentResolver.call(Config.URI, "recovery", null, Bundle().apply {
+                        if (consecutive) putLong("oldestCrash", oldestCrash)
+                    })
+                }
                 val result = runCatching { requireNotNull(activity.contentResolver.call(Config.URI, "snapshot", null, null)) }
                 main.post {
                     if (closed || ticket != loadGeneration) return@post
@@ -305,6 +320,7 @@ class SettingsHook : IXposedHookLoadPackage {
             if (host.parent !== viewport) return false
             header = HomeHeader(activity).apply {
                 onSearch = { openSearch() }
+                onSearchLong = { SettingsLinks.show(activity, ::openSearch) }
                 onAvatar = { openAvatar() }
             }
             host.addView(header, 0, LinearLayout.LayoutParams(-1, -2))
@@ -353,7 +369,7 @@ class SettingsHook : IXposedHookLoadPackage {
             listOf("suggestion_content", "suggestion_container_two_pane", "contextual_cards_content").forEach { hide(find(it), config.flag("hideSuggestions")) }
             val p = Palette(activity, config)
             val canvas = find("settings_homepage_container")
-            val bitmap = wallpaper?.takeIf { config.flag("wallpaperEnabled") }
+            val bitmap = wallpaper?.takeIf { config.flag("wallpaperEnabled") && !config.flag("highContrast") }
             val showField = config.flag("fxEnabled") && config.number("fxAtmosphere") != 0 && config.number("fxScope") != 2
             if (canvas != null && (bitmap != null || showField)) {
                 if (!backgrounds.containsKey(canvas)) backgrounds[canvas] = canvas.background

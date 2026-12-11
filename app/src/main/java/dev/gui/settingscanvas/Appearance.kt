@@ -14,12 +14,15 @@ fun Context.dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).t
 fun Bundle.number(key: String) = getInt(key, Config.numbers[key]?.default ?: 0)
 fun Bundle.flag(key: String) = getBoolean(key, Config.flags[key] ?: false)
 fun Bundle.value(key: String) = getString(key, Config.strings[key] ?: "").orEmpty()
-fun Bundle.font(): Typeface = Typeface.create(when (number("font")) {
+fun Bundle.font(c: Context): Typeface {
+    if (number("font") == 4) StudioFonts.get(c, getLong("fontVersion"))?.let { return it }
+    return Typeface.create(when (number("font")) {
     1 -> "sans-serif-rounded"
     2 -> "sans-serif-medium"
     3 -> "sans-serif-condensed"
     else -> "sans-serif"
 }, Typeface.NORMAL)
+}
 
 class Palette(private val c: Context, private val b: Bundle) {
     private val light = b.flag("followSystem") && c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
@@ -28,14 +31,15 @@ class Palette(private val c: Context, private val b: Bundle) {
         val v = android.util.TypedValue()
         return if (c.theme.resolveAttribute(attr, v, true)) runCatching { if (v.resourceId != 0) c.getColor(v.resourceId) else v.data }.getOrDefault(fallback) else fallback
     }
-    val page = if (!b.flag("useCustomColors")) system(android.R.attr.colorBackground, Color.BLACK) else if (light) 0xFFF5F5FA.toInt() else color("pageColor", Color.BLACK)
-    val card = if (!b.flag("useCustomColors")) system(android.R.attr.colorBackgroundFloating, 0xFF202024.toInt()) else if (light) Color.WHITE else color("cardColor", 0xFF171717.toInt())
-    val title = if (!b.flag("useCustomColors")) system(android.R.attr.textColorPrimary, Color.WHITE) else if (light) 0xFF181823.toInt() else color("titleColor", Color.WHITE)
-    val summary = if (!b.flag("useCustomColors")) system(android.R.attr.textColorSecondary, Color.LTGRAY) else if (light) 0xFF61616D.toInt() else color("summaryColor", Color.LTGRAY)
-    val search = if (light) Color.WHITE else color("searchColor", page)
+    private val contrast = b.flag("highContrast")
+    val page = if (contrast) Color.BLACK else if (!b.flag("useCustomColors")) system(android.R.attr.colorBackground, Color.BLACK) else if (light) 0xFFF5F5FA.toInt() else color("pageColor", Color.BLACK)
+    val card = if (contrast) 0xFF111111.toInt() else if (!b.flag("useCustomColors")) system(android.R.attr.colorBackgroundFloating, 0xFF202024.toInt()) else if (light) Color.WHITE else color("cardColor", 0xFF171717.toInt())
+    val title = if (contrast) Color.WHITE else if (!b.flag("useCustomColors")) system(android.R.attr.textColorPrimary, Color.WHITE) else if (light) 0xFF181823.toInt() else color("titleColor", Color.WHITE)
+    val summary = if (contrast) 0xFFE0E0E0.toInt() else if (!b.flag("useCustomColors")) system(android.R.attr.textColorSecondary, Color.LTGRAY) else if (light) 0xFF61616D.toInt() else color("summaryColor", Color.LTGRAY)
+    val search = if (contrast) Color.BLACK else if (light) Color.WHITE else color("searchColor", page)
     val accent = if (b.flag("useCustomColors")) color("accentColor", 0xFF377DFF.toInt()) else system(android.R.attr.colorAccent, 0xFF377DFF.toInt())
     val border = color("borderColor", 0xFFDCE2FF.toInt())
-    val bannerText = color("bannerTextColor", Color.WHITE)
+    val bannerText = if (contrast) Color.WHITE else color("bannerTextColor", Color.WHITE)
     val outline = if (light) 0x44585868 else 0x55888898
 }
 

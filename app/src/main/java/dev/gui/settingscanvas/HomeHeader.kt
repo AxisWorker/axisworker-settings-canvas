@@ -17,6 +17,7 @@ class HomeHeader(c: Context) : LinearLayout(c) {
     private var bannerImage: ImageView? = null
     private var avatarImage: ImageView? = null
     private var bannerFrame: FrameLayout? = null
+    var onSearchLong: (() -> Unit)? = null
     var onSearch: (() -> Unit)? = null
     var onAvatar: (() -> Unit)? = null
     init { orientation = VERTICAL; clipChildren = false }
@@ -31,7 +32,7 @@ class HomeHeader(c: Context) : LinearLayout(c) {
             if (size == b.number("greetingSize") || size == b.number("bannerTextSize")) tag = "settings_canvas_effect_title"
             textSize = size.toFloat()
             setTextColor(color)
-            typeface = Typeface.create(b.font(), if (bold) Typeface.BOLD else Typeface.NORMAL)
+            typeface = Typeface.create(b.font(context), if (bold) Typeface.BOLD else Typeface.NORMAL)
             includeFontPadding = false
             layoutParams = LayoutParams(-1, -2)
             textDirection = View.TEXT_DIRECTION_LOCALE
@@ -61,6 +62,7 @@ class HomeHeader(c: Context) : LinearLayout(c) {
                     contentDescription = b.value("searchHint")
                     isFocusable = true
                     setOnClickListener { onSearch?.invoke() }
+                    if (onSearchLong != null) setOnLongClickListener { onSearchLong?.invoke(); true }
                 }
                 search.addView(ImageView(context).apply { setImageDrawable(SearchGlyph(p.summary)); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, LayoutParams(context.dp(24), context.dp(24)))
                 search.addView(label(b.value("searchHint"), 15, p.summary).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LayoutParams(0, -2, 1f).apply { marginStart = context.dp(14) })
@@ -101,7 +103,11 @@ class HomeHeader(c: Context) : LinearLayout(c) {
                 frame.addView(label(device, b.number("bannerTextSize"), p.bannerText, true).apply {
                     gravity = Gravity.CENTER_VERTICAL or when (b.number("bannerAlign")) { 0 -> Gravity.START; 2 -> Gravity.END; else -> Gravity.CENTER_HORIZONTAL }
                     setPadding(context.dp(18), 0, context.dp(18), 0)
-                    if (b.flag("bannerShadow")) setShadowLayer(context.dp(3).toFloat(), 0f, context.dp(1).toFloat(), 0xCC000000.toInt())
+                    if (b.flag("highContrast")) {
+                        setBackgroundColor(Color.BLACK)
+                        setPadding(context.dp(6), 0, context.dp(6), 0)
+                    }
+                    if ((b.flag("bannerShadow") || b.flag("highContrast"))) setShadowLayer(context.dp(3).toFloat(), 0f, context.dp(1).toFloat(), 0xCC000000.toInt())
                 }, FrameLayout.LayoutParams(-1, -1))
             }
             frame.foreground = shape(Color.TRANSPARENT, context.dp(b.number("radius")).toFloat(), context.dp(b.number("bannerBorder")), p.border)

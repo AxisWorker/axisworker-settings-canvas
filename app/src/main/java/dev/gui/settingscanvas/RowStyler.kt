@@ -94,14 +94,14 @@ class RowStyler {
             val top = if (!b.flag("groupCards") || first) radius else inner
             val bottom = if (!b.flag("groupCards") || last) radius else inner
             val bg = GradientDrawable().apply {
-                if (b.flag("glassCards")) {
+                if (b.flag("glassCards") && !b.flag("highContrast")) {
                     orientation = GradientDrawable.Orientation.TL_BR
                     val alpha = (b.number("cardOpacity") * 2.55f).toInt().coerceIn(0, 255)
                     val base = (p.card and 0x00FFFFFF) or (alpha shl 24)
                     val sheen = if (Color.red(p.card) > 160) 0xEAFFFFFF.toInt() else 0xCC343841.toInt()
                     colors = intArrayOf(sheen, base)
                 } else {
-                    val opacity = if (b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0) b.number("wallpaperCardOpacity") else 100
+                    val opacity = if (!b.flag("highContrast") && b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0) b.number("wallpaperCardOpacity") else 100
                     setColor((p.card and 0x00FFFFFF) or ((opacity * 255 / 100) shl 24))
                 }
                 cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
@@ -129,7 +129,7 @@ class RowStyler {
         (row.findViewById<View>(android.R.id.title) as? TextView)?.let { title ->
             remember(title)
             title.textSize = b.number("titleSize").toFloat()
-            title.typeface = Typeface.create(b.font(), if (b.flag("boldTitles")) Typeface.BOLD else Typeface.NORMAL)
+            title.typeface = Typeface.create(b.font(c), if (b.flag("boldTitles")) Typeface.BOLD else Typeface.NORMAL)
             title.setTextColor(p.title)
             val override = runCatching { JSONObject(b.value("rowTitles")).optString(key) }.getOrDefault("")
             if (override.isNotBlank()) { title.text = override; modifiedTitles[title] = override }
@@ -137,7 +137,7 @@ class RowStyler {
         (row.findViewById<View>(android.R.id.summary) as? TextView)?.let { summary ->
             remember(summary)
             summary.textSize = b.number("summarySize").toFloat()
-            summary.typeface = b.font()
+            summary.typeface = b.font(c)
             summary.setTextColor(p.summary)
             if (b.flag("hideSummaries")) summary.visibility = View.GONE
         }
