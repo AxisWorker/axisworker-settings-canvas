@@ -2,7 +2,7 @@ package dev.gui.settingscanvas
 
 import android.app.Activity
 import android.database.ContentObserver
-import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.os.Bundle
@@ -25,6 +25,7 @@ import java.util.concurrent.Executors
 
 class SettingsHook : IXposedHookLoadPackage {
     private val sessions = WeakHashMap<Activity, Session>()
+    private val openedPages = WeakHashMap<Activity, Boolean>()
     override fun handleLoadPackage(param: XC_LoadPackage.LoadPackageParam) {
         if (param.packageName != "com.android.settings" || param.processName != "com.android.settings") return
         runCatching {
@@ -39,6 +40,19 @@ class SettingsHook : IXposedHookLoadPackage {
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching { sessions.remove(param.thisObject as Activity)?.close() } }
+            })
+            XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching { sessions[param.thisObject as Activity]?.playback(false) } }
+            })
+            XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) { runCatching {
+                    val page = param.thisObject as Activity
+                    sessions[page]?.playback(true)
+                    if (!sessions.containsKey(page) && page.javaClass.name.startsWith("com.android.settings.") && openedPages[page] != true) {
+                        openedPages[page] = true
+                        sessions.values.firstOrNull()?.animatePage(page)
+                    }
+                } }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) { runCatching { sessions[param.thisObject as Activity]?.reload() } }
@@ -62,15 +76,18 @@ class SettingsHook : IXposedHookLoadPackage {
         private val io = Executors.newSingleThreadExecutor()
         private val root get() = activity.window.decorView
         private var closed = false
+        private var resumed = true
         private var revision = 0
         private var loadGeneration = 0
         private var config = Bundle()
         private var loaded = false
         private var header: HomeHeader? = null
-        private var banner: Bitmap? = null
-        private var avatar: Bitmap? = null
+        private var banner: Drawable? = null
+        private var avatar: Drawable? = null
         private var imageKey = ""
         private val styler = RowStyler()
+        private val scrollMotion = ScrollMotion()
+        private val touchListeners = WeakHashMap<View, View.OnTouchListener?>()
         private val visibility = WeakHashMap<View, Int>()
         private val backgrounds = WeakHashMap<View, Drawable?>()
         private val paddings = WeakHashMap<View, IntArray>()
@@ -90,7 +107,7 @@ class SettingsHook : IXposedHookLoadPackage {
         private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
             if (loaded) runCatching { applyLayout(); applyRows(); requestImages() }
         }
-        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { scheduleRows() }
+        private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener { header?.updatePlayback(resumed); scheduleRows() }
         fun start() {
             runCatching { activity.contentResolver.registerContentObserver(Config.URI, true, observer) }.onFailure { XposedBridge.log(it) }
             root.viewTreeObserver.addOnGlobalLayoutListener(layout)
@@ -107,6 +124,8 @@ class SettingsHook : IXposedHookLoadPackage {
                     if (closed || ticket != loadGeneration) return@post
                     result.onSuccess { b ->
                         styler.clear()
+                        scrollMotion.clear()
+                        restoreTouches()
                         config = b
                         loaded = true
                         revision++
@@ -212,7 +231,9 @@ class SettingsHook : IXposedHookLoadPackage {
                 val picture = if (b.flag("enabled")) Images.load(activity, false, width, height, b) else null
                 val face = if (!b.flag("hideAvatar")) Images.load(activity, true, activity.dp(b.number("avatarSize")), activity.dp(b.number("avatarSize")), b) else null
                 main.post {
-                    if (closed || imageKey != key) { picture?.recycle(); face?.recycle(); return@post }
+                    if (closed || imageKey != key) { Images.release(picture); Images.release(face); return@post }
+                    header?.clearImages()
+                    Images.release(banner); Images.release(avatar)
                     banner = picture; avatar = face
                     runCatching { rebuildHeader() }.onFailure { XposedBridge.log(it) }
                 }
@@ -262,19 +283,57 @@ class SettingsHook : IXposedHookLoadPackage {
             padding(list, margin, saved[1], margin, saved[3])
             if (originalListScrollBar == null) originalListScrollBar = list.isVerticalScrollBarEnabled
             list.isVerticalScrollBarEnabled = if (config.flag("hideScrollBar")) false else originalListScrollBar ?: true
+            data class Item(val key: String, val title: String, val category: Boolean, val selectable: Boolean)
+            val items = (0 until count).map { pos ->
+                runCatching {
+                    val pref = XposedHelpers.callMethod(adapter, "getItem", pos) ?: error("Missing item")
+                    val title = XposedHelpers.callMethod(pref, "getTitle")?.toString().orEmpty()
+                    val category = generateSequence(pref.javaClass as Class<*>?) { it.superclass }.any { it.name.endsWith("PreferenceCategory") || it.simpleName.contains("Spacer") }
+                    Item(key(adapter, pos), title, category, XposedHelpers.callMethod(pref, "isSelectable") as Boolean)
+                }.getOrDefault(Item("", "", true, false))
+            }
+            val contentPositions = items.indices.filter { RowPolicy.style(items[it].title, "", items[it].category) }
             for (i in 0 until list.childCount) {
                 val row = list.getChildAt(i)
                 val pos = runCatching { XposedHelpers.callMethod(list, "getChildAdapterPosition", row) as Int }.getOrDefault(-1)
-                if (pos < 0 || pos >= count) continue
-                val name = key(adapter, pos)
-                val group = RowStyler.group(name)
-                val first = !config.flag("groupCards") || pos == 0 || RowStyler.group(key(adapter, pos - 1)) != group
-                val last = !config.flag("groupCards") || pos == count - 1 || RowStyler.group(key(adapter, pos + 1)) != group
-                styler.apply(row, name, first, last, config, revision, pos == 0)
+                if (pos !in items.indices) continue
+                val item = items[pos]
+                val rendered = (row.findViewById<View>(android.R.id.title) as? TextView)?.text?.toString().orEmpty()
+                if (RowPolicy.empty(item.title, rendered, item.selectable, item.category)) {
+                    if (config.flag("hideEmptyRows")) styler.collapse(row) else styler.restoreRow(row)
+                    continue
+                }
+                if (!RowPolicy.style(item.title, rendered, item.category)) { styler.restoreRow(row); continue }
+                val group = RowStyler.group(item.key)
+                val previous = contentPositions.lastOrNull { it < pos }
+                val next = contentPositions.firstOrNull { it > pos }
+                val first = !config.flag("groupCards") || previous == null || RowStyler.group(items[previous].key) != group
+                val last = !config.flag("groupCards") || next == null || RowStyler.group(items[next].key) != group
+                styler.apply(row, item.key, first, last, config, revision, previous == null)
+                if (config.flag("pressMotion") && !touchListeners.containsKey(row)) runCatching {
+                    val listenerInfo = XposedHelpers.callMethod(row, "getListenerInfo")
+                    val native = XposedHelpers.getObjectField(listenerInfo, "mOnTouchListener") as? View.OnTouchListener
+                    touchListeners[row] = native
+                    row.setOnTouchListener { view, event -> Motion.press(view, event, config); native?.onTouch(view, event) ?: false }
+                }
+                scrollMotion.update(row, item.key, config, i)
             }
+            header?.updatePlayback(resumed)
         }
-        fun beforeBind(row: View) { styler.restoreRow(row) }
+        fun beforeBind(row: View) { scrollMotion.reset(row); styler.restoreRow(row) }
         fun scheduleRows() { if (!closed) { main.removeCallbacks(rowsTask); main.post(rowsTask) } }
+        fun playback(active: Boolean) { resumed = active; header?.updatePlayback(active) }
+        fun animatePage(page: Activity) {
+            if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config)) return
+            val content = page.findViewById<ViewGroup>(android.R.id.content)
+            val view = content?.getChildAt(0) ?: return
+            Motion.enter(view, config)
+        }
+        private fun restoreTouches() {
+            touchListeners.forEach { (view, listener) -> view.setOnTouchListener(listener); Motion.reset(view) }
+            touchListeners.clear()
+        }
+
         private fun restoreBehavior() {
             if (!behaviorSaved) return
             find("main_content_scrollable_container")?.let { view -> runCatching {
@@ -286,6 +345,8 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         private fun restore() {
             styler.clear()
+            scrollMotion.clear()
+            restoreTouches()
             restoreBehavior()
             header?.clearImages()
             (header?.parent as? ViewGroup)?.removeView(header)
@@ -305,7 +366,8 @@ class SettingsHook : IXposedHookLoadPackage {
             main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask)
             runCatching { activity.contentResolver.unregisterContentObserver(observer) }
             if (root.viewTreeObserver.isAlive) { root.viewTreeObserver.removeOnGlobalLayoutListener(layout); root.viewTreeObserver.removeOnScrollChangedListener(scroll) }
-            header?.clearImages(); header = null; banner = null; avatar = null
+            scrollMotion.clear(); restoreTouches()
+            header?.clearImages(); header = null; Images.release(banner); Images.release(avatar); banner = null; avatar = null
             io.shutdown()
         }
     }

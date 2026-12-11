@@ -1,13 +1,15 @@
 package dev.gui.settingscanvas
 
 import android.content.Intent
-import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import android.content.res.ColorStateList
 import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -23,13 +25,24 @@ class MainActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var pickingAvatar = false
     private var previewGeneration = 0
-    private var banner: Bitmap? = null
-    private var avatar: Bitmap? = null
+    private var banner: Drawable? = null
+    private var avatar: Drawable? = null
     private var previewKey = ""
     private lateinit var controls: LinearLayout
     private lateinit var previewHeader: HomeHeader
     private lateinit var previewRows: LinearLayout
     private var presetButton: MaterialButton? = null
+    private data class Panel(val title: String, val render: (LinearLayout) -> Unit)
+    private val panels = linkedMapOf<String, Panel>()
+    private var currentPage = "Home"
+    private var dashboardCards = emptyList<View>()
+    private val studioMotion = ScrollMotion()
+    private lateinit var backCallback: OnBackPressedCallback
+    private val scrollListener = android.view.ViewTreeObserver.OnScrollChangedListener {
+        if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback()
+        val b = Config.snapshot(this)
+        dashboardCards.forEachIndexed { i, view -> studioMotion.update(view, "dashboard:$i", b, i) }
+    }
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val target = pickingAvatar
@@ -90,24 +103,60 @@ class MainActivity : ComponentActivity() {
             insets
         }
         controls.requestApplyInsets()
+        currentPage = state?.getString("currentPage") ?: "Home"
+        backCallback = object : OnBackPressedCallback(currentPage != "Home") {
+            override fun handleOnBackPressed() { showPage("Home") }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
+        findViewById<ScrollView>(R.id.scroll).viewTreeObserver.addOnScrollChangedListener(scrollListener)
         buildUi()
     }
-    override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("pickingAvatar", pickingAvatar); outState.putString("currentPage", currentPage); super.onSaveInstanceState(outState) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun text(value: String, size: Int = 14) = TextView(this).apply { text = value; textSize = size.toFloat(); setPadding(0, dp(6), 0, dp(8)) }
+    private fun text(value: String, size: Int = 14) = TextView(this).apply { text = value; textSize = size.toFloat(); setTextColor(StudioColors(this@MainActivity).text); setPadding(0, dp(6), 0, dp(8)) }
     private fun button(parent: LinearLayout, title: String, action: () -> Unit): MaterialButton {
-        val b = MaterialButton(this).apply { text = title; isAllCaps = false; setOnClickListener { action() } }
+        val b = MaterialButton(this).apply {
+            val c = StudioColors(this@MainActivity)
+            text = title; isAllCaps = false; cornerRadius = dp(20)
+            backgroundTintList = ColorStateList.valueOf(c.raised); setTextColor(c.text)
+            setPadding(dp(16), dp(6), dp(16), dp(6)); minHeight = dp(52)
+            setOnClickListener { action() }
+        }
         parent.addView(b, LinearLayout.LayoutParams(-1, -2))
         return b
     }
     private fun section(title: String, expanded: Boolean = false, content: (LinearLayout) -> Unit) {
-        val body = column().apply { visibility = if (expanded) View.VISIBLE else View.GONE; setPadding(dp(12), 0, dp(12), dp(14)) }
-        button(controls, if (expanded) "$title −" else "$title +") {
-            body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            ((body.tag as? MaterialButton))?.text = "$title ${if (body.visibility == View.VISIBLE) "−" else "+"}"
-        }.also { body.tag = it }
-        controls.addView(body)
-        content(body)
+        panels[title] = Panel(title, content)
+    }
+    private fun showPage(page: String) {
+        if (::previewHeader.isInitialized) previewHeader.clearImages()
+        studioMotion.clear()
+        dashboardCards = emptyList()
+        currentPage = if (page == "Home" || panels.containsKey(page)) page else "Home"
+        controls.removeAllViews()
+        val c = StudioColors(this)
+        findViewById<ScrollView>(R.id.scroll).setBackgroundColor(c.background)
+        backCallback.isEnabled = currentPage != "Home"
+        if (currentPage == "Home") {
+            controls.addView(text("Settings Canvas", 29))
+            controls.addView(text("Your Settings, your style.", 15).apply { setTextColor(c.secondary); setPadding(0, 0, 0, dp(16)) })
+            toggle(controls, "master", "Enable customization")
+            val dashboard = StudioDashboard(this, { showPage(it) }, { restartSettings(it) })
+            dashboard.render(controls)
+            dashboardCards = dashboard.animated
+        } else {
+            button(controls, "‹  Back to dashboard") { showPage("Home") }
+            controls.addView(text(currentPage, 28))
+            val body = column()
+            controls.addView(body, LinearLayout.LayoutParams(-1, -2))
+            panels[currentPage]?.render?.invoke(body)
+            if (currentPage == "Live preview") updatePreview()
+            if (Config.snapshot(this).flag("pageMotion")) Motion.enter(body, Config.snapshot(this))
+        }
+        findViewById<ScrollView>(R.id.scroll).post {
+            findViewById<ScrollView>(R.id.scroll).scrollTo(0, 0)
+            scrollListener.onScrollChanged()
+        }
     }
     private fun changed(key: String, value: Any) {
         val e = Config.prefs(this).edit().putString("preset", "Custom")
@@ -157,31 +206,36 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun color(parent: LinearLayout, key: String, title: String) {
-        val b = button(parent, "$title: ${Config.snapshot(this).value(key)}") {}
-        b.setOnClickListener {
-            val edit = EditText(this).apply { setSingleLine(); setText(Config.snapshot(this@MainActivity).value(key)); hint = "#RRGGBB" }
-            val dialog = MaterialAlertDialogBuilder(this).setTitle(title).setView(edit).setPositiveButton("Apply", null).setNegativeButton("Cancel", null).create()
-            dialog.setOnShowListener {
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                    val value = edit.text.toString().trim()
-                    if (!value.matches(Regex("#[0-9a-fA-F]{6}"))) edit.error = "Use #RRGGBB"
-                    else { changed(key, value); b.text = "$title: $value"; dialog.dismiss() }
-                }
-            }
-            dialog.show()
+        val selected = runCatching { android.graphics.Color.parseColor(Config.snapshot(this).value(key)) }.getOrDefault(android.graphics.Color.WHITE)
+        val button = button(parent, title) {}
+        fun swatch(value: Int) {
+            val drawable = shape(value, dp(9).toFloat(), dp(1), 0x66888888).apply { setBounds(0, 0, dp(28), dp(28)) }
+            button.setCompoundDrawablesRelative(null, null, drawable, null)
+            button.compoundDrawablePadding = dp(12)
+        }
+        swatch(selected)
+        button.setOnClickListener {
+            ColorPicker.show(this, title, Config.snapshot(this).value(key)) { value -> changed(key, value); swatch(android.graphics.Color.parseColor(value)) }
         }
     }
     private fun buildUi() {
-        controls.removeAllViews()
-        controls.addView(text("Settings Canvas", 30))
-        controls.addView(text("1.1.0 · Vector · Settings homepage only"))
-        controls.addView(text("Changes update Settings live. The greeting, search and banner scroll away with the page."))
-        presetButton = button(controls, "Preset: ${Config.snapshot(this).value("preset")}") {
-            MaterialAlertDialogBuilder(this).setTitle("Choose a preset").setItems(Presets.names) { _, which ->
-                Presets.apply(this, Presets.names[which]); buildUi(); toast("Preset applied")
-            }.setNegativeButton("Cancel", null).show()
+        panels.clear()
+        section("Presets") { body ->
+            body.addView(text("Choose an appearance. Photos and personal text are kept.", 14))
+            Presets.names.forEach { name ->
+                val card = column().apply {
+                    val c = StudioColors(this@MainActivity)
+                    background = shape(c.surface, dp(26).toFloat()); setPadding(dp(18), dp(16), dp(18), dp(16))
+                }
+                card.addView(PresetSketch(this, name), LinearLayout.LayoutParams(-1, dp(94)))
+                card.addView(text(name, 23))
+                card.addView(text(Presets.description(name), 14))
+                button(card, if (Config.snapshot(this).value("preset") == name) "Applied" else "Apply preset") {
+                    Presets.apply(this, name); showPage("Presets"); toast("$name applied")
+                }
+                body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+            }
         }
-        toggle(controls, "master", "Enable Settings customization")
         section("Live preview", true) { body ->
             previewHeader = HomeHeader(this)
             previewRows = column()
@@ -209,12 +263,13 @@ class MainActivity : ComponentActivity() {
             slider(body, "searchHeight", "Search height")
             toggle(body, "hideAvatar", "Hide avatar")
             slider(body, "avatarSize", "Avatar diameter")
-            button(body, "Choose avatar image") { pickingAvatar = true; picker.launch("image/*") }
+            toggle(body, "animateMedia", "Play animated GIF and WebP images")
+            button(body, "Choose avatar image or GIF") { pickingAvatar = true; picker.launch("image/*") }
             button(body, "Remove custom avatar") { removeImage(true) }
         }
         section("Banner and image quality") { body ->
             toggle(body, "enabled", "Show device banner")
-            button(body, "Choose original banner image") { pickingAvatar = false; picker.launch("image/*") }
+            button(body, "Choose banner image or GIF") { pickingAvatar = false; picker.launch("image/*") }
             button(body, "Use built-in vector waves") { removeImage(false) }
             body.addView(text("Original bytes are retained. Re-select your original photo once if it was imported in v1.0. Images cannot gain detail that is missing from the source.", 12))
             slider(body, "height", "Banner height")
@@ -236,6 +291,9 @@ class MainActivity : ComponentActivity() {
         section("Cards and layout") { body ->
             toggle(body, "cards", "Rounded cards")
             toggle(body, "groupCards", "Group related categories")
+            toggle(body, "hideEmptyRows", "Remove empty separators")
+            toggle(body, "glassCards", "Translucent gradient cards")
+            slider(body, "cardOpacity", "Card opacity", "%")
             toggle(body, "referenceOrder", "Reference category order")
             slider(body, "cardRadius", "Card corner radius")
             slider(body, "cardMargin", "List side margins")
@@ -276,17 +334,84 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        section("Motion and playback") { body ->
+            body.addView(text("Animation respects Android's animation setting and can pause in battery saver. GIFs pause when offscreen.", 14))
+            toggle(body, "motionEnabled", "Enable motion effects")
+            toggle(body, "scrollMotion", "Animate rows entering the screen")
+            toggle(body, "replayScroll", "Replay when rows return to view")
+            toggle(body, "pressMotion", "Soft press animation")
+            toggle(body, "pageMotion", "Animate app pages and Settings subpages")
+            choice(body, "motionStyle", "Entry style", arrayOf("None", "Fade", "Slide", "Spring"))
+            slider(body, "motionDuration", "Animation duration", " ms")
+            slider(body, "motionDistance", "Slide distance")
+            toggle(body, "animateMedia", "Play animated GIF and WebP")
+            toggle(body, "respectPowerSaver", "Pause motion and GIF in battery saver")
+            val sample = text("Motion preview", 23).apply { setPadding(dp(20), dp(24), dp(20), dp(24)); background = shape(StudioColors(this@MainActivity).surface, dp(24).toFloat()) }
+            body.addView(sample)
+            button(body, "Replay preview") { Motion.enter(sample, Config.snapshot(this)) }
+        }
+        section("Advanced") { body ->
+            toggle(body, "master", "Enable customization")
+            toggle(body, "hideEmptyRows", "Collapse empty homepage separators")
+            toggle(body, "respectPowerSaver", "Respect battery saver")
+            button(body, "Open Settings") { runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) } }
+            val restart = button(body, "Restart Settings") {}
+            restart.setOnClickListener { restartSettings(restart) }
+        }
+        section("About") { body ->
+            body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
+            body.addView(text("Settings Canvas 1.2.0", 26))
+            body.addView(text("Built for Vector and Android 15 Settings.
+Kotlin · Native Android Views · Xposed API 82
+
+Appearance presets are inspired styles, not ports of another operating system. Your ROM supplies the actual Settings features.
+
+Changes save live. The header scrolls away with the page.", 15))
+            button(body, "Source code") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/AxisWorker/axisworker-settings-canvas"))) }
+        }
         section("Saved presets") { body ->
+            button(body, "Save current style") { saveStyle() }
+            val saved = runCatching { JSONObject(Config.prefs(this).getString("savedStyles", "{}")) }.getOrDefault(JSONObject())
+            saved.keys().asSequence().toList().sorted().forEach { name ->
+                button(body, "Apply $name") {
+                    applyStyle(saved.getJSONObject(name), name)
+                    showPage("Saved presets"); toast("$name applied")
+                }.setOnLongClickListener {
+                    MaterialAlertDialogBuilder(this).setTitle("Remove $name?").setPositiveButton("Remove") { _, _ ->
+                        saved.remove(name); Config.prefs(this).edit().putString("savedStyles", saved.toString()).apply(); showPage("Saved presets")
+                    }.setNegativeButton("Cancel", null).show(); true
+                }
+            }
+
             button(body, "Export current preset") { export.launch("SettingsCanvas-preset.json") }
             button(body, "Import preset") { importPreset.launch(arrayOf("application/json", "text/plain")) }
             button(body, "Reset appearance to Reference") {
                 MaterialAlertDialogBuilder(this).setTitle("Reset appearance?").setMessage("Your selected images and personal text will be kept.").setPositiveButton("Reset") { _, _ -> Presets.apply(this, "Reference"); buildUi() }.setNegativeButton("Cancel", null).show()
             }
         }
-        button(controls, "Open Settings") { runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) } }
-        val restart = button(controls, "Restart Settings") {}
-        restart.setOnClickListener { restartSettings(restart) }
-        updatePreview()
+        showPage(currentPage)
+    }
+    private fun saveStyle() {
+        val input = EditText(this).apply { hint = "Style name"; setSingleLine() }
+        MaterialAlertDialogBuilder(this).setTitle("Save current style").setView(input).setPositiveButton("Save") { _, _ ->
+            val name = input.text.toString().trim().take(40)
+            if (name.isBlank()) { toast("Enter a style name"); return@setPositiveButton }
+            val b = Config.snapshot(this)
+            val values = JSONObject()
+            b.keySet().filterNot { it.endsWith("Version") }.forEach { key -> values.put(key, b.get(key)) }
+            val saved = runCatching { JSONObject(Config.prefs(this).getString("savedStyles", "{}")) }.getOrDefault(JSONObject())
+            if (saved.length() >= 24 && !saved.has(name)) { toast("You can save up to 24 styles"); return@setPositiveButton }
+            saved.put(name, values)
+            Config.prefs(this).edit().putString("savedStyles", saved.toString()).apply()
+            showPage("Saved presets")
+        }.setNegativeButton("Cancel", null).show()
+    }
+    private fun applyStyle(json: JSONObject, name: String) {
+        val e = Config.prefs(this).edit()
+        Config.flags.forEach { (k, _) -> if (json.has(k)) e.putBoolean(k, json.getBoolean(k)) }
+        Config.numbers.forEach { (k, spec) -> if (json.has(k)) e.putInt(k, json.getInt(k).coerceIn(spec.low, spec.high)) }
+        Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
+        e.putString("preset", name).apply(); Config.notify(this)
     }
     private fun removeImage(targetAvatar: Boolean) {
         worker.execute {
@@ -299,7 +424,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun updatePreview() {
-        if (!::previewHeader.isInitialized || isDestroyed) return
+        if (!::previewHeader.isInitialized || isDestroyed || currentPage != "Live preview") return
         val b = Config.snapshot(this)
         val width = (resources.displayMetrics.widthPixels - dp(64 + b.number("margin") * 2)).coerceAtLeast(dp(120))
         val height = dp(b.number("height"))
@@ -312,8 +437,8 @@ class MainActivity : ComponentActivity() {
             val picture = Images.load(this, false, width, height, b)
             val face = Images.load(this, true, dp(b.number("avatarSize")), dp(b.number("avatarSize")), b)
             runOnUiThread {
-                if (isDestroyed || ticket != previewGeneration) { picture?.recycle(); face?.recycle() }
-                else { banner = picture; avatar = face; renderPreview(Config.snapshot(this)) }
+                if (isDestroyed || ticket != previewGeneration) { Images.release(picture); Images.release(face) }
+                else { previewHeader.clearImages(); Images.release(banner); Images.release(avatar); banner = picture; avatar = face; renderPreview(Config.snapshot(this)) }
             }
         }
     }
@@ -352,5 +477,14 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    override fun onDestroy() { worker.shutdown(); super.onDestroy() }
+    override fun onResume() { super.onResume(); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
+    override fun onPause() { if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
+    override fun onDestroy() {
+        val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
+        if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)
+        studioMotion.clear()
+        if (::previewHeader.isInitialized) previewHeader.clearImages()
+        Images.release(banner); Images.release(avatar)
+        worker.shutdown(); super.onDestroy()
+    }
 }

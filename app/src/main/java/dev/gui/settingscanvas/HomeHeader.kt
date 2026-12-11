@@ -20,7 +20,8 @@ class HomeHeader(c: Context) : LinearLayout(c) {
     var onSearch: (() -> Unit)? = null
     var onAvatar: (() -> Unit)? = null
     init { orientation = VERTICAL; clipChildren = false }
-    fun bind(b: Bundle, banner: Bitmap?, avatar: Bitmap?, nativeAvatar: Drawable? = null) {
+    fun bind(b: Bundle, banner: Drawable?, avatar: Drawable?, nativeAvatar: Drawable? = null) {
+        clearImages()
         removeAllViews()
         val p = Palette(context, b)
         val margin = context.dp(b.number("margin"))
@@ -73,10 +74,10 @@ class HomeHeader(c: Context) : LinearLayout(c) {
                     isFocusable = true
                     setOnClickListener { onAvatar?.invoke() }
                 }
-                val icon = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                val icon = MediaImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; playbackEnabled = b.flag("animateMedia"); respectPowerSaver = b.flag("respectPowerSaver") }
                 frame.addView(icon, FrameLayout.LayoutParams(-1, -1))
                 avatarImage = icon
-                if (avatar != null) icon.setImageBitmap(avatar)
+                if (avatar != null) icon.setImageDrawable(avatar)
                 else if (nativeAvatar != null) icon.setImageDrawable(nativeAvatar.constantState?.newDrawable()?.mutate() ?: nativeAvatar)
                 else frame.addView(label(b.value("name").firstOrNull()?.uppercase() ?: "G", 23, Color.WHITE, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
                 row.addView(frame, LayoutParams(size, size).apply { if (!b.flag("hideSearch")) marginStart = context.dp(10) })
@@ -88,9 +89,9 @@ class HomeHeader(c: Context) : LinearLayout(c) {
                 clipToOutline = true
             }
             bannerFrame = frame
-            val picture = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+            val picture = MediaImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; playbackEnabled = b.flag("animateMedia"); respectPowerSaver = b.flag("respectPowerSaver"); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
             if (banner == null) picture.setImageDrawable(Waves(p.accent))
-            else picture.setImageDrawable(BitmapDrawable(resources, banner).apply { isFilterBitmap = true; setDither(true) })
+            else picture.setImageDrawable(banner)
             bannerImage = picture
             frame.addView(picture, FrameLayout.LayoutParams(-1, -1))
             frame.addView(View(context).apply { setBackgroundColor(Color.BLACK); alpha = b.number("dim") / 100f }, FrameLayout.LayoutParams(-1, -1))
@@ -106,5 +107,13 @@ class HomeHeader(c: Context) : LinearLayout(c) {
             addView(frame, LayoutParams(-1, context.dp(b.number("height"))).apply { topMargin = context.dp(2); bottomMargin = context.dp(b.number("bannerGap")) })
         }
     }
-    fun clearImages() { bannerImage?.setImageDrawable(null); avatarImage?.setImageDrawable(null) }
+    fun updatePlayback(active: Boolean = true) {
+        (bannerImage as? MediaImageView)?.updatePlayback(active)
+        (avatarImage as? MediaImageView)?.updatePlayback(active)
+    }
+    fun clearImages() {
+        (bannerImage as? MediaImageView)?.updatePlayback(false)
+        (avatarImage as? MediaImageView)?.updatePlayback(false)
+        bannerImage?.setImageDrawable(null); avatarImage?.setImageDrawable(null)
+    }
 }

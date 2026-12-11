@@ -16,6 +16,9 @@ object Config {
         "cards" to true, "groupCards" to true, "coloredIcons" to true,
         "whiteIcons" to true, "hideSummaries" to false, "hideSuggestions" to true,
         "hideScrollBar" to true, "boldTitles" to false, "bannerShadow" to true,
+        "hideEmptyRows" to true, "animateMedia" to true, "respectPowerSaver" to true,
+        "motionEnabled" to true, "scrollMotion" to true, "replayScroll" to false,
+        "pressMotion" to true, "pageMotion" to true, "glassCards" to false,
         "referenceOrder" to true, "useCustomColors" to true, "followSystem" to true
     )
     data class Number(val default: Int, val low: Int, val high: Int)
@@ -34,7 +37,9 @@ object Config {
         "rowPadding" to Number(16, 8, 32), "titleSize" to Number(19, 14, 26),
         "summarySize" to Number(14, 10, 20), "iconSize" to Number(42, 28, 60),
         "iconShape" to Number(0, 0, 2), "bannerAlign" to Number(1, 0, 2),
-        "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3)
+        "font" to Number(1, 0, 3), "cardBorder" to Number(0, 0, 3),
+        "motionStyle" to Number(2, 0, 3), "motionDuration" to Number(260, 120, 600),
+        "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
     )
     val strings = linkedMapOf(
         "name" to "", "title" to "", "subtitle" to "Make it yours.",

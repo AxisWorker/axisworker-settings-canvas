@@ -64,6 +64,22 @@ class RowStyler {
         original.keys.toList().forEach { restore(it, true) }
         signatures.clear(); modifiedTitles.clear()
     }
+    fun collapse(row: View) {
+        if (signatures[row] == "empty") return
+        restoreRow(row)
+        remember(row)
+        row.background = null
+        row.foreground = null
+        row.minimumHeight = 0
+        row.setPadding(0, 0, 0, 0)
+        row.layoutParams?.let { lp ->
+            lp.height = 0
+            if (lp is ViewGroup.MarginLayoutParams) lp.setMargins(0, 0, 0, 0)
+            row.layoutParams = lp
+        }
+        row.visibility = View.GONE
+        signatures[row] = "empty"
+    }
     fun apply(row: View, key: String, first: Boolean, last: Boolean, b: Bundle, revision: Int, leading: Boolean = false) {
         val signature = "$revision:$key:$first:$last:$leading"
         if (signatures[row] == signature) return
@@ -77,7 +93,13 @@ class RowStyler {
             val top = if (!b.flag("groupCards") || first) radius else inner
             val bottom = if (!b.flag("groupCards") || last) radius else inner
             val bg = GradientDrawable().apply {
-                setColor(p.card)
+                if (b.flag("glassCards")) {
+                    orientation = GradientDrawable.Orientation.TL_BR
+                    val alpha = (b.number("cardOpacity") * 2.55f).toInt().coerceIn(0, 255)
+                    val base = (p.card and 0x00FFFFFF) or (alpha shl 24)
+                    val sheen = if (Color.red(p.card) > 160) 0xEAFFFFFF.toInt() else 0xCC343841.toInt()
+                    colors = intArrayOf(sheen, base)
+                } else setColor(p.card)
                 cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
                 if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }

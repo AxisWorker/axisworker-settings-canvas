@@ -2,6 +2,10 @@ package dev.gui.settingscanvas
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.net.Uri
@@ -29,7 +33,7 @@ object Images {
                 }
             }
             val decoded = decodeSource(ImageDecoder.createSource(pending), 128, 128, Bundle(), true)
-            decoded.recycle()
+            release(decoded)
             check(pending.renameTo(File(c.filesDir, "$name.original")))
             Config.prefs(c).edit().putLong(if (avatar) "avatarVersion" else "imageVersion", System.currentTimeMillis()).apply()
             Config.notify(c)
@@ -37,20 +41,25 @@ object Images {
             pending.delete()
         }
     }
-    fun load(c: Context, avatar: Boolean, width: Int, height: Int, config: Bundle): Bitmap? {
+    fun load(c: Context, avatar: Boolean, width: Int, height: Int, config: Bundle): Drawable? {
         return runCatching {
             decodeSource(ImageDecoder.createSource(c.contentResolver, if (avatar) Config.AVATAR else Config.IMAGE), width, height, config, avatar)
         }.getOrNull()
     }
-    private fun decodeSource(source: ImageDecoder.Source, width: Int, height: Int, config: Bundle, avatar: Boolean): Bitmap {
-        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    fun release(drawable: Drawable?) {
+        (drawable as? Animatable)?.stop()
+        drawable?.callback = null
+    }
+    private fun decodeSource(source: ImageDecoder.Source, width: Int, height: Int, config: Bundle, avatar: Boolean): Drawable {
+        return ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
             val zoom = if (avatar) 1f else config.getInt("zoom", 100) / 100f
             val quality = if (avatar) 1f else config.getInt("imageQuality", 150) / 100f
             val sw = info.size.width
             val sh = info.size.height
             val desiredW = (width.coerceIn(32, 4096) * quality).toInt()
             val desiredH = (height.coerceIn(32, 2048) * quality).toInt()
-            val scale = min(1.0, max(desiredW.toDouble() / sw, desiredH.toDouble() / sh) * zoom)
+            val budgetScale = sqrt(8_000_000.0 / maxOf(1L, desiredW.toLong() * desiredH)).coerceAtMost(1.0)
+            val scale = min(1.0, max(desiredW.toDouble() / sw, desiredH.toDouble() / sh) * budgetScale * zoom)
             val dw = max(1, (sw * scale).roundToInt())
             val dh = max(1, (sh * scale).roundToInt())
             decoder.setTargetSize(dw, dh)
@@ -65,6 +74,9 @@ object Images {
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_DEFAULT
             decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
-        }.apply { density = Bitmap.DENSITY_NONE }
+        }.apply {
+            if (this is AnimatedImageDrawable) repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            if (this is BitmapDrawable) { bitmap.density = Bitmap.DENSITY_NONE; isFilterBitmap = true; setDither(true) }
+        }
     }
 }
