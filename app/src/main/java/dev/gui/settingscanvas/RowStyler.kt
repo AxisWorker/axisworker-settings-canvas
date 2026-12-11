@@ -64,8 +64,8 @@ class RowStyler {
         original.keys.toList().forEach { restore(it, true) }
         signatures.clear(); modifiedTitles.clear()
     }
-    fun apply(row: View, key: String, first: Boolean, last: Boolean, b: Bundle, revision: Int) {
-        val signature = "$revision:$key:$first:$last"
+    fun apply(row: View, key: String, first: Boolean, last: Boolean, b: Bundle, revision: Int, leading: Boolean = false) {
+        val signature = "$revision:$key:$first:$last:$leading"
         if (signatures[row] == signature) return
         if (signatures.containsKey(row)) restoreRow(row, false)
         val c = row.context
@@ -90,10 +90,15 @@ class RowStyler {
         row.layoutParams?.let { lp ->
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
             if (lp is ViewGroup.MarginLayoutParams) {
-                lp.topMargin = c.dp(if (first) b.number("groupGap") else b.number("rowGap"))
+                lp.topMargin = c.dp(if (leading) 0 else if (first) b.number("groupGap") else b.number("rowGap"))
                 lp.bottomMargin = 0
             }
             row.layoutParams = lp
+        }
+        val textId = c.resources.getIdentifier("text_frame", "id", "com.android.settings")
+        if (textId != 0) row.findViewById<View>(textId)?.let { frame ->
+            remember(frame)
+            frame.setPadding(0, c.dp(2), 0, c.dp(2))
         }
         (row.findViewById<View>(android.R.id.title) as? TextView)?.let { title ->
             remember(title)

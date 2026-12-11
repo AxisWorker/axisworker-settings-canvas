@@ -81,6 +81,7 @@ class SettingsHook : IXposedHookLoadPackage {
         private var behaviorSaved = false
         private val originalBars = activity.window.insetsController?.systemBarsAppearance ?: 0
         private var originalScrollBar: Boolean? = null
+        private var originalListScrollBar: Boolean? = null
         private val reloadTask = Runnable { load() }
         private val rowsTask = Runnable { runCatching { applyRows() }.onFailure { XposedBridge.log(it) } }
         private val observer = object : ContentObserver(main) {
@@ -259,7 +260,8 @@ class SettingsHook : IXposedHookLoadPackage {
             val margin = activity.dp(config.number("cardMargin"))
             val saved = paddings[list] ?: intArrayOf(list.paddingLeft, list.paddingTop, list.paddingRight, list.paddingBottom)
             padding(list, margin, saved[1], margin, saved[3])
-            list.isVerticalScrollBarEnabled = !config.flag("hideScrollBar")
+            if (originalListScrollBar == null) originalListScrollBar = list.isVerticalScrollBarEnabled
+            list.isVerticalScrollBarEnabled = if (config.flag("hideScrollBar")) false else originalListScrollBar ?: true
             for (i in 0 until list.childCount) {
                 val row = list.getChildAt(i)
                 val pos = runCatching { XposedHelpers.callMethod(list, "getChildAdapterPosition", row) as Int }.getOrDefault(-1)
@@ -268,7 +270,7 @@ class SettingsHook : IXposedHookLoadPackage {
                 val group = RowStyler.group(name)
                 val first = !config.flag("groupCards") || pos == 0 || RowStyler.group(key(adapter, pos - 1)) != group
                 val last = !config.flag("groupCards") || pos == count - 1 || RowStyler.group(key(adapter, pos + 1)) != group
-                styler.apply(row, name, first, last, config, revision)
+                styler.apply(row, name, first, last, config, revision, pos == 0)
             }
         }
         fun beforeBind(row: View) { styler.restoreRow(row) }
@@ -294,6 +296,7 @@ class SettingsHook : IXposedHookLoadPackage {
             titles.forEach { (view, text) -> view.text = text }; titles.clear()
             orders.forEach { (pref, order) -> runCatching { XposedHelpers.callMethod(pref, "setOrder", order) } }; orders.clear()
             originalScrollBar?.let { find("main_content_scrollable_container")?.isVerticalScrollBarEnabled = it }
+            originalListScrollBar?.let { find("recycler_view")?.isVerticalScrollBarEnabled = it }
             activity.window.insetsController?.setSystemBarsAppearance(originalBars, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
             orderedRevision = -1
         }

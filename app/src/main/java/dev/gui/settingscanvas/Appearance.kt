@@ -21,7 +21,7 @@ fun Bundle.font(): Typeface = Typeface.create(when (number("font")) {
     else -> "sans-serif"
 }, Typeface.NORMAL)
 
-class Palette(c: Context, b: Bundle) {
+class Palette(private val c: Context, private val b: Bundle) {
     private val light = b.flag("followSystem") && c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
     private fun color(key: String, fallback: Int) = runCatching { Color.parseColor(b.value(key)) }.getOrDefault(fallback)
     private fun system(attr: Int, fallback: Int): Int {

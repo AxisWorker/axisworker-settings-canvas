@@ -332,7 +332,7 @@ class MainActivity : ComponentActivity() {
                 addView(TextView(this@MainActivity).apply { id = android.R.id.summary; text = summary })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             previewRows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(b.number("cardMargin")); marginEnd = marginStart })
-            styler.apply(row, if (i == 0) "top_level_network" else "top_level_connected_devices", i == 0, i == 1, b, previewGeneration)
+            styler.apply(row, if (i == 0) "top_level_network" else "top_level_connected_devices", i == 0, i == 1, b, previewGeneration, i == 0)
         }
     }
     private fun restartSettings(button: View) {
