@@ -20,7 +20,7 @@ object Config {
         "hideEmptyRows" to true, "animateMedia" to true, "respectPowerSaver" to true,
         "motionEnabled" to true, "scrollMotion" to true, "wallpaperEnabled" to true,
         "pressMotion" to true, "pageMotion" to true, "glassCards" to false,
-        "fxEnabled" to false, "fxThirty" to true,
+        "enablePredictiveBack" to false, "fxEnabled" to false, "fxThirty" to true,
         "referenceOrder" to true, "useCustomColors" to true, "followSystem" to true
     )
     data class Number(val default: Int, val low: Int, val high: Int)
@@ -46,6 +46,8 @@ object Config {
         "idleSpeed" to Number(45, 10, 100), "idleDelay" to Number(2, 0, 15),
         "iconPalette" to Number(0, 0, 3), "wallpaperDim" to Number(34, 0, 90),
         "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
+        "transitionStyle" to Number(0, 0, 4), "blurIntensity" to Number(65, 0, 100),
+        "springStiffness" to Number(380, 150, 800), "springDamping" to Number(82, 50, 100),
         "fxScope" to Number(1, 0, 2), "fxAtmosphere" to Number(1, 0, 6),
         "fxTitles" to Number(1, 0, 4), "fxCards" to Number(1, 0, 4),
         "fxDensity" to Number(36, 8, 96), "fxSpeed" to Number(35, 5, 100),

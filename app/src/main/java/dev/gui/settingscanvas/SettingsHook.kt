@@ -1,6 +1,8 @@
 package dev.gui.settingscanvas
 
 import android.app.Activity
+import android.content.Intent
+import android.view.MotionEvent
 import android.database.ContentObserver
 import android.graphics.drawable.Drawable
 import android.graphics.Color
@@ -26,10 +28,12 @@ class SettingsHook : IXposedHookLoadPackage {
     private val sessions = WeakHashMap<Activity, Session>()
     private val subpageEffects = WeakHashMap<Activity, SubpageEffects>()
     private val subpageReader by lazy { Executors.newSingleThreadExecutor() }
+    private val transitions by lazy { SubpageTransitionEngine(subpageReader) }
     private val openedPages = WeakHashMap<Activity, Boolean>()
     override fun handleLoadPackage(param: XC_LoadPackage.LoadPackageParam) {
         if (param.packageName != "com.android.settings" || param.processName != "com.android.settings") return
         runCatching {
+            installTransitionHooks(param.classLoader)
             val clazz = XposedHelpers.findClass("com.android.settings.homepage.SettingsHomepageActivity", param.classLoader)
             XposedBridge.hookAllMethods(clazz, "onCreate", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -42,6 +46,7 @@ class SettingsHook : IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
                     val page = param.thisObject as Activity
+                    if (android.os.Build.VERSION.SDK_INT >= 35) runCatching { transitions.destroy(page) }
                     subpageEffects.remove(page)?.close()
                     sessions.remove(page)?.close()
                 } }
@@ -49,6 +54,7 @@ class SettingsHook : IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
                     val page = param.thisObject as Activity
+                    if (android.os.Build.VERSION.SDK_INT >= 35) runCatching { transitions.pause(page) }
                     subpageEffects[page]?.pause()
                     sessions[page]?.playback(false)
                 } }
@@ -56,18 +62,23 @@ class SettingsHook : IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) { runCatching {
                     val page = param.thisObject as Activity
+                    val advanced = android.os.Build.VERSION.SDK_INT >= 35 && runCatching { transitions.postResume(page) }.getOrDefault(false)
                     sessions[page]?.playback(true)
                     if (!sessions.containsKey(page) && isSettingsSubpage(page)) {
                         subpageEffects.getOrPut(page) { SubpageEffects(page, subpageReader) }.resume()
                     }
                     if (!sessions.containsKey(page) && page.javaClass.name.startsWith("com.android.settings.") && openedPages[page] != true) {
                         openedPages[page] = true
-                        sessions.values.firstOrNull()?.animatePage(page)
+                        if (!advanced) sessions.values.firstOrNull()?.animatePage(page)
                     }
                 } }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onResume", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) { runCatching { sessions[param.thisObject as Activity]?.reload() } }
+                override fun afterHookedMethod(param: MethodHookParam) { runCatching {
+                    val page = param.thisObject as Activity
+                    if (android.os.Build.VERSION.SDK_INT >= 35) runCatching { transitions.resuming(page) }
+                    sessions[page]?.reload()
+                } }
             })
         }.onFailure { XposedBridge.log(it) }
         runCatching {
@@ -82,6 +93,45 @@ class SettingsHook : IXposedHookLoadPackage {
             })
         }.onFailure { XposedBridge.log(it) }
     }
+    private fun installTransitionHooks(loader: ClassLoader) {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        runCatching {
+            XposedHelpers.findAndHookMethod(Activity::class.java, "dispatchTouchEvent", MotionEvent::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
+                    transitions.touch(param.thisObject as Activity, param.args[0] as MotionEvent)
+                } }
+            })
+            XposedHelpers.findAndHookMethod(Activity::class.java, "startActivityForResult", Intent::class.java, Int::class.javaPrimitiveType, Bundle::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
+                    (param.args[0] as? Intent)?.let { transitions.launching(param.thisObject as Activity, it) }
+                } }
+
+                override fun afterHookedMethod(param: MethodHookParam) { runCatching {
+                    if (param.hasThrowable()) transitions.launchFailed(param.thisObject as Activity)
+                } }
+            })
+            XposedHelpers.findAndHookMethod(Activity::class.java, "onCreate", Bundle::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
+                    transitions.creating(param.thisObject as Activity)
+                } }
+            })
+        }.onFailure { XposedBridge.log(it) }
+        runCatching {
+            val manager = XposedHelpers.findClass("androidx.fragment.app.FragmentStateManager", loader)
+            XposedHelpers.findAndHookMethod(manager, "createView", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) { runCatching {
+                    if (param.hasThrowable()) return@runCatching
+                    val fragment = XposedHelpers.callMethod(param.thisObject, "getFragment")
+                    if (XposedHelpers.callMethod(fragment, "getParentFragment") != null ||
+                        !fragment.javaClass.name.startsWith("com.android.settings.")) return@runCatching
+                    val activity = XposedHelpers.callMethod(fragment, "getActivity") as? Activity ?: return@runCatching
+                    val view = XposedHelpers.callMethod(fragment, "getView") as? View ?: return@runCatching
+                    if (view.visibility == View.VISIBLE) transitions.fragment(activity, view)
+                } }
+            })
+        }.onFailure { XposedBridge.log(it) }
+    }
+
     private fun isSettingsSubpage(page: Activity): Boolean {
         val name = page.javaClass.name
         return name == "com.android.settings.SubSettings" || name.startsWith("com.android.settings.Settings\$") ||

@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private var pickingWallpaper = false
     private var previewWallpaper: android.graphics.Bitmap? = null
     private var demoMotion: HomeMotion? = null
+    private var transitionPreview: TransitionPreview? = null
     private var demoEffects: EffectsScene? = null
     private var previewGeneration = 0
     private var banner: Drawable? = null
@@ -140,6 +141,8 @@ class MainActivity : ComponentActivity() {
         panels[title] = Panel(title, content)
     }
     private fun showPage(page: String) {
+        transitionPreview?.close()
+        transitionPreview = null
         demoMotion?.active(false)
         demoEffects?.active(false)
         demoEffects = null
@@ -227,6 +230,7 @@ class MainActivity : ComponentActivity() {
         presetButton?.text = "Preset: Custom"
         motionConfig = Config.snapshot(this)
         refreshMotionDemo()
+        transitionPreview?.update(motionConfig)
         if (key.startsWith("fx") || key == "motionEnabled" || key == "respectPowerSaver") refreshEffectsDemo()
         Config.notify(this)
         updatePreview()
@@ -273,6 +277,9 @@ class MainActivity : ComponentActivity() {
             contentDescription = title
             addOnChangeListener { _, step, fromUser ->
                 badge.text = "${step.toInt()}$unit"
+                if (fromUser && sliderTracking && (key == "blurIntensity" || key.startsWith("spring"))) {
+                    transitionPreview?.update(Bundle(motionConfig).apply { putInt(key, step.toInt()) })
+                }
                 if (fromUser && !sliderTracking) changed(key, step.toInt())
             }
             addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
@@ -570,6 +577,14 @@ class MainActivity : ComponentActivity() {
             choice(body, "settingsPageMotion", "Settings page opening", HomeMotion.pageStyles)
             slider(body, "motionDuration", "Opening duration", " ms")
             slider(body, "motionDistance", "Opening distance")
+            body.addView(text("SUBPAGE TRANSITIONS", 13).apply { letterSpacing = 0.12f })
+            choice(body, "transitionStyle", "Transition style", TransitionStyle.entries.map { it.label }.toTypedArray())
+            slider(body, "blurIntensity", "Blur intensity", "%")
+            slider(body, "springStiffness", "Spring stiffness", "")
+            slider(body, "springDamping", "Spring damping", "%")
+            toggle(body, "enablePredictiveBack", "Predictive back blur")
+            body.addView(text("Drag the preview slider or tap the scene to set the focus point. Live Settings transitions require Android 15.", 14))
+            addTransitionPreview(body)
             body.addView(text("SETTINGS CANVAS EDITOR", 13).apply { letterSpacing = 0.12f })
             choice(body, "studioTransition", "Studio transitions", arrayOf("Off", "Depth", "Hinge", "Stack"))
             choice(body, "studioScroll", "Studio scroll response", arrayOf("Off", "Gentle", "Elastic"))
@@ -643,6 +658,113 @@ Changes save live. The header scrolls away with the page.""", 15))
         Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
         e.putString("preset", name).apply(); Config.notify(this)
     }
+    private fun addTransitionPreview(parent: LinearLayout) {
+        val c = StudioColors(this)
+        val scene = android.widget.FrameLayout(this).apply {
+            background = shape(c.background, dp(24).toFloat())
+            clipToOutline = true
+            contentDescription = "Subpage transition preview"
+        }
+        fun panel(title: String, rows: List<String>, color: Int) = column().apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = shape(color, dp(22).toFloat())
+            addView(text(title, 24))
+            rows.forEach { label ->
+                addView(text(label, 15).apply {
+                    background = shape(c.background, dp(13).toFloat())
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+        }
+        val behind = panel("Settings", listOf("Network & internet", "Connected devices", "Apps"), c.surface)
+        val front = panel("Network & internet", listOf("Wi-Fi", "Mobile network", "Hotspot & tethering"), c.raised)
+        scene.addView(behind, android.widget.FrameLayout.LayoutParams(-1, -1))
+        scene.addView(front, android.widget.FrameLayout.LayoutParams(-1, -1))
+        parent.addView(scene, LinearLayout.LayoutParams(-1, dp(210)))
+        val scrub = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = 0f
+            valueTo = 1f
+            trackActiveTintList = ColorStateList.valueOf(c.text)
+            trackInactiveTintList = ColorStateList.valueOf(c.raised)
+            thumbTintList = ColorStateList.valueOf(c.text)
+            contentDescription = "Preview gesture progress"
+        }
+        val preview = TransitionPreview(front, behind, scrub)
+        transitionPreview = preview
+        preview.update(Config.snapshot(this))
+        scene.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                preview.focus(TouchFocus((event.x / scene.width.coerceAtLeast(1)).coerceIn(0f, 1f), (event.y / scene.height.coerceAtLeast(1)).coerceIn(0f, 1f)))
+            }
+            false
+        }
+        scene.setOnClickListener { preview.replay() }
+        scrub.addOnChangeListener { _, progress, user -> if (user) preview.scrub(progress) }
+        parent.addView(scrub, LinearLayout.LayoutParams(-1, dp(50)))
+        button(parent, "Play interactive preview") { preview.replay() }
+    }
+
+    private class TransitionPreview(
+        private val front: View,
+        private val behind: View,
+        private val slider: com.google.android.material.slider.Slider
+    ) {
+        private var options = TransitionOptions(TransitionStyle.NONE, 0f, 380f, 0.82f)
+        private var enabled = true
+        private var focus = TouchFocus()
+        private var motion: TransitionEngine? = null
+        private var underlay: TransitionEngine? = null
+
+        fun update(config: Bundle) {
+            val next = TransitionOptions.read(config)
+            val allowed = Motion.allowed(front.context, config)
+            if (next == options && enabled == allowed) return
+            close()
+            options = next
+            enabled = allowed
+            if (slider.value > 0f) scrub(slider.value)
+        }
+
+        fun focus(touch: TouchFocus) { focus = touch }
+
+        private fun create(): TransitionEngine {
+            underlay = TransitionEngine(behind, options, focus)
+            return TransitionEngine(front, options, focus).also { motion = it }
+        }
+
+        private fun draw(progress: Float) {
+            motion?.drive(progress, layered = true)
+            underlay?.drive((1f - progress).coerceIn(0f, 1f) * 0.95f, outgoing = true)
+        }
+
+        fun scrub(progress: Float) {
+            motion?.cancelSpring()
+            if (!enabled || options.style == TransitionStyle.NONE || progress <= 0f || progress >= 1f) {
+                close()
+                front.visibility = if (progress >= 1f) View.INVISIBLE else View.VISIBLE
+                return
+            }
+            front.visibility = View.VISIBLE
+            if (motion == null) create()
+            draw(progress)
+        }
+
+        fun replay() {
+            close()
+            slider.value = 0f
+            if (!enabled || options.style == TransitionStyle.NONE || front.width == 0) return
+            create().spring(1f, 0f, frame = ::draw, finished = ::close)
+        }
+
+        fun close() {
+            motion?.reset()
+            underlay?.reset()
+            motion = null
+            underlay = null
+            front.visibility = View.VISIBLE
+        }
+    }
+
     private fun addEffectsDemo(parent: LinearLayout) {
         val c = StudioColors(this)
         val stage = column().apply {
@@ -798,7 +920,7 @@ Changes save live. The header scrolls away with the page.""", 15))
     }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     override fun onResume() { super.onResume(); demoEffects?.active(true); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
-    override fun onPause() { demoEffects?.active(false); demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
+    override fun onPause() { transitionPreview?.close(); demoEffects?.active(false); demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
     override fun onDestroy() {
         val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
         if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)
