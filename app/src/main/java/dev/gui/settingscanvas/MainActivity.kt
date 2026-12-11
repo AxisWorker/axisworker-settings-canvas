@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var history: StudioHistory
     private var apkVersion = 0L
     private var comparing = false
+    private var recoveryDisplayed = false
+    private var contrastStatus: TextView? = null
     private var skipHistory = false
     private val historyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in Config.flags || key in Config.numbers || key in Config.strings) {
@@ -180,6 +182,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun showPage(page: String) {
         comparing = false
+        contrastStatus = null
         transitionPreview?.close()
         transitionPreview = null
         demoMotion?.active(false)
@@ -221,7 +224,8 @@ class MainActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         if (currentPage == "Home") {
             controls.addView(text("Studio", 48))
-            if (Config.prefs(this).getBoolean("recoveryActive", false)) {
+            recoveryDisplayed = Config.prefs(this).getBoolean("recoveryActive", false)
+            if (recoveryDisplayed) {
                 controls.addView(text("Recovery mode paused customization after three consecutive Settings crashes. You can re-enable it below.", 15))
             }
             button(controls, "Find a control") { searchControls() }
@@ -280,10 +284,12 @@ class MainActivity : ComponentActivity() {
         presetButton?.text = "Preset: Custom"
         motionConfig = Config.snapshot(this)
         refreshMotionDemo()
+        refreshContrastStatus()
         transitionPreview?.update(motionConfig)
         if (key.startsWith("fx") || key == "motionEnabled" || key == "respectPowerSaver") refreshEffectsDemo()
         Config.notify(this)
         updatePreview()
+        if (key == "master" && value == true && recoveryDisplayed && currentPage == "Home") showPage("Home")
     }
     private fun toggle(parent: LinearLayout, key: String, title: String) {
         parent.addView(MaterialSwitch(this).apply {
@@ -434,7 +440,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             body.addView(stage)
-            body.addView(text("Preview uses your chosen image, colors and typography. Native categories remain those supplied by your ROM.", 12))
+            body.addView(text("The before view is a stock-style sample. The after view uses your chosen images, colors and typography.", 12))
         }
         section("Homepage and greeting") { body ->
             toggle(body, "customHomepage", "Use the scrolling custom homepage header")
@@ -528,28 +534,11 @@ class MainActivity : ComponentActivity() {
         }
         section("Colors") { body ->
             toggle(body, "highContrast", "High contrast")
+            contrastStatus = text("", 14).also { body.addView(it) }
+            refreshContrastStatus()
             button(body, "Check text contrast") { showContrast() }
-            button(body, "Extract accent from background image") {
-                worker.execute {
-                    val accent = runCatching {
-                        Images.wallpaper(this)?.let { bitmap ->
-                            try { android.app.WallpaperColors.fromBitmap(bitmap).primaryColor.toArgb() }
-                            finally { bitmap.recycle() }
-                        } ?: getSystemService(android.app.WallpaperManager::class.java)
-                            ?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb()
-                    }.getOrNull()
-                    runOnUiThread {
-                        if (!isDestroyed) {
-                            if (accent == null) toast("Choose a background image first")
-                            else {
-                                StudioState.apply(this, JSONObject().put("preset", "Custom").put("useCustomColors", true)
-                                    .put("accentColor", String.format(java.util.Locale.ROOT, "#%06X", accent and 0xFFFFFF)))
-                                showPage("Colors")
-                            }
-                        }
-                    }
-                }
-            }
+            button(body, "Extract accent from background image") { applyWallpaperColors(fullPalette = false) }
+            button(body, "Build palette from background image") { applyWallpaperColors(fullPalette = true) }
             button(body, "Apply monochrome palette") {
                 val e = Config.prefs(this).edit()
                 e.putBoolean("useCustomColors", true).putBoolean("followSystem", false)
@@ -1041,14 +1030,68 @@ Changes save live. The header scrolls away with the page.""", 15))
         dialog.show()
     }
 
-    private fun showContrast() {
-        val options = Config.snapshot(this)
-        val palette = Palette(this, options)
+    private fun applyWallpaperColors(fullPalette: Boolean) {
+        worker.execute {
+            val colors = runCatching {
+                Images.wallpaper(this)?.let { bitmap ->
+                    try { android.app.WallpaperColors.fromBitmap(bitmap) } finally { bitmap.recycle() }
+                } ?: android.app.WallpaperManager.getInstance(this)
+                    .getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (colors == null) {
+                    toast("Choose a background image first")
+                    return@runOnUiThread
+                }
+                fun hex(value: Int) = String.format(java.util.Locale.ROOT, "#%06X", value and 0xFFFFFF)
+                fun blend(from: Int, to: Int, portion: Float) = androidx.core.graphics.ColorUtils.blendARGB(from, to, portion)
+                val primary = colors.primaryColor.toArgb()
+                val secondary = colors.secondaryColor?.toArgb() ?: primary
+                val accent = blend(primary, android.graphics.Color.WHITE, 0.25f)
+                val options = JSONObject().put("preset", "Custom").put("useCustomColors", true).put("accentColor", hex(accent))
+                if (fullPalette) {
+                    val black = android.graphics.Color.BLACK
+                    val white = android.graphics.Color.WHITE
+                    options.put("followSystem", false)
+                        .put("pageColor", hex(blend(black, primary, 0.12f)))
+                        .put("cardColor", hex(blend(0xFF171717.toInt(), secondary, 0.22f)))
+                        .put("searchColor", hex(blend(0xFF171717.toInt(), primary, 0.18f)))
+                        .put("titleColor", hex(blend(white, primary, 0.09f)))
+                        .put("summaryColor", hex(blend(white, secondary, 0.22f)))
+                        .put("borderColor", hex(blend(white, primary, 0.36f)))
+                        .put("bannerTextColor", "#FFFFFF")
+                }
+                StudioState.apply(this, options)
+                showPage("Colors")
+            }
+        }
+    }
+
+    private fun contrastPairs(): List<Pair<String, Double>> {
+        val palette = Palette(this, Config.snapshot(this))
         val pairs = listOf("Title on page" to (palette.title to palette.page),
             "Title on card" to (palette.title to palette.card), "Summary on card" to (palette.summary to palette.card),
             "Text on search" to (palette.summary to palette.search))
-        val report = pairs.joinToString("\n") { (label, colors) ->
-            val ratio = androidx.core.graphics.ColorUtils.calculateContrast(colors.first, colors.second or android.graphics.Color.BLACK)
+        return pairs.map { (label, colors) ->
+            label to androidx.core.graphics.ColorUtils.calculateContrast(colors.first, colors.second or android.graphics.Color.BLACK)
+        }
+    }
+
+    private fun refreshContrastStatus() {
+        val view = contrastStatus ?: return
+        val low = contrastPairs().filter { it.second < 4.5 }
+        val dark = StudioColors(this).dark
+        view.text = if (low.isEmpty()) "Text palette meets 4.5:1 on solid colors" else "Low contrast · ${low.joinToString { it.first }}"
+        view.setTextColor(when {
+            low.any { it.second < 3 } -> if (dark) 0xFFFF9494.toInt() else 0xFFA61F2A.toInt()
+            low.isNotEmpty() -> if (dark) 0xFFFFD476.toInt() else 0xFF725000.toInt()
+            else -> StudioColors(this).secondary
+        })
+    }
+
+    private fun showContrast() {
+        val report = contrastPairs().joinToString("\n") { (label, ratio) ->
             val result = if (ratio >= 4.5) "Pass" else if (ratio >= 3) "Low" else "Very low"
             String.format(java.util.Locale.ROOT, "%s  %.2f:1 · %s", label, ratio, result)
         }
@@ -1120,7 +1163,13 @@ Changes save live. The header scrolls away with the page.""", 15))
         }
     }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    override fun onResume() { super.onResume(); demoEffects?.active(true); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
+    override fun onResume() {
+        super.onResume()
+        if (currentPage == "Home" && recoveryDisplayed != Config.prefs(this).getBoolean("recoveryActive", false)) showPage("Home")
+        demoEffects?.active(true)
+        demoMotion?.active(true)
+        if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true)
+    }
     override fun onPause() { transitionPreview?.close(); demoEffects?.active(false); demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
     override fun onDestroy() {
         Config.prefs(this).unregisterOnSharedPreferenceChangeListener(historyListener)

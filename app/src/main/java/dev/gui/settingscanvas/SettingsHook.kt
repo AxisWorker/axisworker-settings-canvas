@@ -155,6 +155,7 @@ class SettingsHook : IXposedHookLoadPackage {
 
     private class SubpageEffects(private val page: Activity, private val reader: java.util.concurrent.Executor) {
         private val scene = EffectsScene(page.window.decorView, false)
+        private val contrast = SettingsContrast(page.window.decorView)
         private val resolver = page.contentResolver
         private var watching = false
         private var generation = 0
@@ -174,6 +175,7 @@ class SettingsHook : IXposedHookLoadPackage {
             running = false
             generation++
             scene.active(false)
+            contrast.active(false)
             if (watching) runCatching { resolver.unregisterContentObserver(changes) }
             watching = false
         }
@@ -185,7 +187,10 @@ class SettingsHook : IXposedHookLoadPackage {
             reader.execute {
                 val options = runCatching { resolver.call(Config.URI, "snapshot", null, null) }.getOrNull()
                 page.runOnUiThread {
-                    if (running && ticket == generation) scene.update(options ?: Bundle().apply { putBoolean("fxEnabled", false) })
+                    if (running && ticket == generation) {
+                        scene.update(options ?: Bundle().apply { putBoolean("fxEnabled", false) })
+                        contrast.active(options != null && options.flag("master") && options.flag("highContrast"))
+                    }
                 }
             }
         }

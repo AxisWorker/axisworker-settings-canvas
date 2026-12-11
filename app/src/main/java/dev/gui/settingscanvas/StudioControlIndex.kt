@@ -70,6 +70,7 @@ internal object StudioControlIndex {
         "Colors" to "High contrast",
         "Colors" to "Check text contrast",
         "Colors" to "Extract accent from background image",
+        "Colors" to "Build palette from background image",
         "Colors" to "Apply monochrome palette",
         "Colors" to "Category icon colors",
         "Colors" to "Custom icon background",

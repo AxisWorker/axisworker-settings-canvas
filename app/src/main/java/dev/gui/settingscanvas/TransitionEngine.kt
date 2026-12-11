@@ -98,7 +98,7 @@ internal class TransitionEngine(view: View, private val options: TransitionOptio
         val radius = options.radius * when (budget.tier(options.adaptive)) { 2 -> 0f; 1 -> 0.5f; else -> 1f }
         if (Build.VERSION.SDK_INT >= 35 && !shaderFailed && view.isHardwareAccelerated) {
             if (p <= 0.005f || radius == 0f) clearBlur(view)
-            else if ( width > 0f && height > 0f) {
+            else if (width > 0f && height > 0f) {
                 runCatching {
                     val instance = shader ?: ProgressiveBlurShader().also { shader = it }
                     view.setRenderEffect(instance.effect(options.style, p, radius, view.width, view.height, touch.x, touch.y))

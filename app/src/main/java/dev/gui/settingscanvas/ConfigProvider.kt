@@ -32,7 +32,7 @@ class ConfigProvider : ContentProvider() {
                 else if (p.getBoolean("master", true)) {
                     val crash = extras?.getLong("oldestCrash") ?: 0L
                     if (crash > since && now - crash in 0..600_000L) {
-                    p.edit().putBoolean("master", false).putBoolean("recoveryActive", true).apply()
+                        p.edit().putBoolean("master", false).putBoolean("recoveryActive", true).apply()
                         Config.notify(c)
                     }
                 }
