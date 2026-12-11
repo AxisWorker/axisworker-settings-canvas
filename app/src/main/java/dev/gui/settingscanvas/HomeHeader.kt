@@ -28,6 +28,7 @@ class HomeHeader(c: Context) : LinearLayout(c) {
         setPadding(margin, context.dp(b.number("topSpace")), margin, 0)
         fun label(text: String, size: Int, color: Int, bold: Boolean = false) = TextView(context).apply {
             this.text = text
+            if (size == b.number("greetingSize") || size == b.number("bannerTextSize")) tag = "settings_canvas_effect_title"
             textSize = size.toFloat()
             setTextColor(color)
             typeface = Typeface.create(b.font(), if (bold) Typeface.BOLD else Typeface.NORMAL)

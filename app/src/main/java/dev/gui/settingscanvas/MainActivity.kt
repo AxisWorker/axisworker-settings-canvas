@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private var pickingWallpaper = false
     private var previewWallpaper: android.graphics.Bitmap? = null
     private var demoMotion: HomeMotion? = null
+    private var demoEffects: EffectsScene? = null
     private var previewGeneration = 0
     private var banner: Drawable? = null
     private var avatar: Drawable? = null
@@ -140,6 +141,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun showPage(page: String) {
         demoMotion?.active(false)
+        demoEffects?.active(false)
+        demoEffects = null
         demoMotion = null
         motionDemoScroll = null
         motionDemoRows = emptyList()
@@ -190,7 +193,7 @@ class MainActivity : ComponentActivity() {
             controls.addView(text(if (currentPage == "Live preview") "APPEARANCE" else "CONTROLS", 13).apply { letterSpacing = 0.13f; setTextColor(c.secondary) })
             val body = column()
             controls.addView(body, LinearLayout.LayoutParams(-1, -2))
-            if (currentPage !in listOf("Live preview", "About", "Advanced", "Presets", "Saved presets")) {
+            if (currentPage !in listOf("Live preview", "About", "Advanced", "Presets", "Saved presets", "Effects")) {
                 val preview = column().apply { visibility = View.GONE }
                 button(body, "Show / hide live preview") {
                     preview.visibility = if (preview.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -224,6 +227,7 @@ class MainActivity : ComponentActivity() {
         presetButton?.text = "Preset: Custom"
         motionConfig = Config.snapshot(this)
         refreshMotionDemo()
+        if (key.startsWith("fx") || key == "motionEnabled" || key == "respectPowerSaver") refreshEffectsDemo()
         Config.notify(this)
         updatePreview()
     }
@@ -482,6 +486,72 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        section("Effects") { body ->
+            addEffectsDemo(body)
+            toggle(body, "fxEnabled", "Enable effects in Settings")
+            choice(body, "fxScope", "Apply to", arrayOf("Homepage", "Homepage and subpages", "Subpages only"))
+            toggle(body, "fxThirty", "Limit effects to 30 frames per second")
+            body.addView(text("ATMOSPHERE", 13).apply { letterSpacing = 0.12f })
+            choice(body, "fxAtmosphere", "Background particles", EffectsScene.atmosphere)
+            color(body, "fxAtmosphereColor", "Particle color")
+            slider(body, "fxDensity", "Particle count", "")
+            slider(body, "fxOpacity", "Particle opacity", "%")
+            slider(body, "fxSize", "Particle size")
+            slider(body, "fxSpeed", "Effect speed", "%")
+            slider(body, "fxDrift", "Sideways drift")
+            choice(body, "fxDirection", "Direction", arrayOf("Down", "Up", "Sideways"))
+            choice(body, "fxShape", "Shape in Custom mode", arrayOf("Dot", "Square", "Diamond", "Streak"))
+            body.addView(text("TITLES", 13).apply { letterSpacing = 0.12f })
+            choice(body, "fxTitles", "Title effect", EffectsScene.titleStyles)
+            color(body, "fxTitleStart", "Title base")
+            color(body, "fxTitleEnd", "Title highlight")
+            body.addView(text("CARDS", 13).apply { letterSpacing = 0.12f })
+            choice(body, "fxCards", "Card edges", EffectsScene.cardStyles)
+            color(body, "fxCardColor", "Edge color")
+            slider(body, "fxCardStrength", "Edge intensity", "%")
+            slider(body, "fxCardWidth", "Edge thickness")
+            slider(body, "fxCardRadius", "Edge shape radius")
+            body.addView(text("RECIPES", 13).apply { letterSpacing = 0.12f })
+            button(body, "Choose effect preset") {
+                val names = EffectRecipes.presets.keys.toTypedArray()
+                MaterialAlertDialogBuilder(this).setTitle("Effect presets").setItems(names) { _, which ->
+                    val values = JSONObject(requireNotNull(EffectRecipes.presets[names[which]])).put("fxEnabled", true)
+                    EffectRecipes.apply(this, values, reset = true)
+                    showPage("Effects")
+                }.show()
+            }
+            button(body, "Save my effect") {
+                val name = EditText(this).apply { setSingleLine(); hint = "Effect name" }
+                MaterialAlertDialogBuilder(this).setTitle("Save effect").setView(name)
+                    .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+                        val key = name.text.toString().trim().take(40)
+                        if (key.isNotEmpty()) {
+                            val saved = EffectRecipes.read(this)
+                            if (saved.length() >= 24 && !saved.has(key)) toast("Remove a saved effect to make room.")
+                            else {
+                                saved.put(key, EffectRecipes.capture(Config.snapshot(this)))
+                                Config.prefs(this).edit().putString("effectRecipes", saved.toString()).apply()
+                                showPage("Effects")
+                            }
+                        }
+                    }.show()
+            }
+            val recipes = EffectRecipes.read(this)
+            recipes.keys().asSequence().sorted().forEach { name ->
+                val item = button(body, name) {
+                    recipes.optJSONObject(name)?.let { EffectRecipes.apply(this, it); showPage("Effects") }
+                }
+                item.setOnLongClickListener {
+                    MaterialAlertDialogBuilder(this).setTitle("Remove $name?").setNegativeButton("Cancel", null)
+                        .setPositiveButton("Remove") { _, _ ->
+                            recipes.remove(name)
+                            Config.prefs(this).edit().putString("effectRecipes", recipes.toString()).apply()
+                            showPage("Effects")
+                        }.show()
+                    true
+                }
+            }
+        }
         section("Motion and playback") { body ->
             body.addView(text("Animation respects Android's animation setting and can pause in battery saver. GIFs pause when offscreen.", 14))
             toggle(body, "motionEnabled", "Enable motion effects")
@@ -520,7 +590,7 @@ class MainActivity : ComponentActivity() {
         }
         section("About") { body ->
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
-            body.addView(text("Settings Canvas 1.4.0", 26))
+            body.addView(text("Settings Canvas 1.5.0", 26))
             body.addView(text("""Built for Vector and Android 15 Settings.
 Kotlin · Native Android Views · Xposed API 82
 
@@ -573,6 +643,45 @@ Changes save live. The header scrolls away with the page.""", 15))
         Config.strings.forEach { (k, _) -> if (json.has(k)) e.putString(k, json.getString(k).take(if (k == "rowTitles") 8192 else 160)) }
         e.putString("preset", name).apply(); Config.notify(this)
     }
+    private fun addEffectsDemo(parent: LinearLayout) {
+        val c = StudioColors(this)
+        val stage = column().apply {
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = shape(c.background, dp(22).toFloat())
+            clipToOutline = true
+        }
+        stage.addView(text("Effect preview", 24).apply { tag = "settings_canvas_effect_title" })
+        listOf("Wi-Fi", "Apps").forEach { label ->
+            val row = column().apply {
+                tag = "settings_canvas_effect_card"
+                setPadding(dp(14), 0, dp(14), 0)
+                background = shape(c.surface, dp(15).toFloat())
+                isClickable = true
+            }
+            row.addView(text(label, 17).apply { id = android.R.id.title; gravity = android.view.Gravity.CENTER_VERTICAL },
+                LinearLayout.LayoutParams(-1, dp(48)))
+            stage.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        parent.addView(stage, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        val scene = EffectsScene(stage, true)
+        demoEffects = scene
+        stage.post {
+            if (demoEffects === scene) {
+                refreshEffectsDemo()
+                scene.active(true)
+            }
+        }
+    }
+
+    private fun refreshEffectsDemo() {
+        val options = Config.snapshot(this).apply {
+            putBoolean("fxEnabled", true)
+            putBoolean("master", true)
+            putInt("fxScope", 0)
+        }
+        demoEffects?.update(options)
+    }
+
     private var motionDemoRows = emptyList<View>()
     private var motionDemoScroll: ScrollView? = null
 
@@ -688,8 +797,8 @@ Changes save live. The header scrolls away with the page.""", 15))
         }
     }
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    override fun onResume() { super.onResume(); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
-    override fun onPause() { demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
+    override fun onResume() { super.onResume(); demoEffects?.active(true); demoMotion?.active(true); if (::previewHeader.isInitialized && currentPage == "Live preview") previewHeader.updatePlayback(true) }
+    override fun onPause() { demoEffects?.active(false); demoMotion?.active(false); if (::previewHeader.isInitialized) previewHeader.updatePlayback(false); super.onPause() }
     override fun onDestroy() {
         val observer = findViewById<ScrollView>(R.id.scroll)?.viewTreeObserver
         if (observer?.isAlive == true) observer.removeOnScrollChangedListener(scrollListener)

@@ -24,6 +24,8 @@ import java.util.concurrent.Executors
 
 class SettingsHook : IXposedHookLoadPackage {
     private val sessions = WeakHashMap<Activity, Session>()
+    private val subpageEffects = WeakHashMap<Activity, SubpageEffects>()
+    private val subpageReader by lazy { Executors.newSingleThreadExecutor() }
     private val openedPages = WeakHashMap<Activity, Boolean>()
     override fun handleLoadPackage(param: XC_LoadPackage.LoadPackageParam) {
         if (param.packageName != "com.android.settings" || param.processName != "com.android.settings") return
@@ -38,15 +40,26 @@ class SettingsHook : IXposedHookLoadPackage {
                 }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) { runCatching { sessions.remove(param.thisObject as Activity)?.close() } }
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
+                    val page = param.thisObject as Activity
+                    subpageEffects.remove(page)?.close()
+                    sessions.remove(page)?.close()
+                } }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) { runCatching { sessions[param.thisObject as Activity]?.playback(false) } }
+                override fun beforeHookedMethod(param: MethodHookParam) { runCatching {
+                    val page = param.thisObject as Activity
+                    subpageEffects[page]?.pause()
+                    sessions[page]?.playback(false)
+                } }
             })
             XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) { runCatching {
                     val page = param.thisObject as Activity
                     sessions[page]?.playback(true)
+                    if (!sessions.containsKey(page) && isSettingsSubpage(page)) {
+                        subpageEffects.getOrPut(page) { SubpageEffects(page, subpageReader) }.resume()
+                    }
                     if (!sessions.containsKey(page) && page.javaClass.name.startsWith("com.android.settings.") && openedPages[page] != true) {
                         openedPages[page] = true
                         sessions.values.firstOrNull()?.animatePage(page)
@@ -69,6 +82,49 @@ class SettingsHook : IXposedHookLoadPackage {
             })
         }.onFailure { XposedBridge.log(it) }
     }
+    private fun isSettingsSubpage(page: Activity): Boolean {
+        val name = page.javaClass.name
+        return name == "com.android.settings.SubSettings" || name.startsWith("com.android.settings.Settings\$") ||
+            name.startsWith("com.android.settings.wifi.") || name.startsWith("com.android.settings.applications.")
+    }
+
+    private class SubpageEffects(private val page: Activity, private val reader: java.util.concurrent.Executor) {
+        private val scene = EffectsScene(page.window.decorView, false)
+        private val resolver = page.contentResolver
+        private var watching = false
+        private var generation = 0
+        private var running = false
+        private val changes = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = read()
+        }
+
+        fun resume() {
+            running = true
+            if (!watching) watching = runCatching { resolver.registerContentObserver(Config.URI, true, changes) }.isSuccess
+            scene.active(true)
+            read()
+        }
+
+        fun pause() {
+            running = false
+            generation++
+            scene.active(false)
+            if (watching) runCatching { resolver.unregisterContentObserver(changes) }
+            watching = false
+        }
+
+        fun close() = pause()
+
+        private fun read() {
+            val ticket = ++generation
+            reader.execute {
+                val options = runCatching { resolver.call(Config.URI, "snapshot", null, null) }.getOrNull()
+                page.runOnUiThread {
+                    if (running && ticket == generation) scene.update(options ?: Bundle().apply { putBoolean("fxEnabled", false) })
+                }
+            }
+        }
+    }
     private class Session(private val activity: Activity) {
         private val main = Handler(Looper.getMainLooper())
         private val io = Executors.newSingleThreadExecutor()
@@ -84,10 +140,11 @@ class SettingsHook : IXposedHookLoadPackage {
         private var avatar: Drawable? = null
         private var imageKey = ""
         private val styler = RowStyler()
+        private val effects = EffectsScene(activity.window.decorView, true)
         private val homeMotion = HomeMotion(activity.window.decorView)
         private var wallpaper: android.graphics.Bitmap? = null
         private var wallpaperVersion = -1L
-        private var wallpaperSurface: HomepageWallpaper? = null
+        private var wallpaperSurface: Drawable? = null
         private var wallpaperSignature = ""
         private var motionList: ViewGroup? = null
         private val touchListeners = WeakHashMap<View, View.OnTouchListener?>()
@@ -144,6 +201,8 @@ class SettingsHook : IXposedHookLoadPackage {
                         homeMotion.stop()
                         restoreTouches()
                         config = b
+                        effects.update(b)
+                        effects.active(resumed)
                         loaded = true
                         revision++
                         runCatching {
@@ -229,17 +288,25 @@ class SettingsHook : IXposedHookLoadPackage {
             listOf("suggestion_content", "suggestion_container_two_pane", "contextual_cards_content").forEach { hide(find(it), config.flag("hideSuggestions")) }
             val p = Palette(activity, config)
             val canvas = find("settings_homepage_container")
-            val bitmap = wallpaper
-            if (canvas != null && bitmap != null && config.flag("wallpaperEnabled")) {
+            val bitmap = wallpaper?.takeIf { config.flag("wallpaperEnabled") }
+            val showField = config.flag("fxEnabled") && config.number("fxAtmosphere") != 0 && config.number("fxScope") != 2
+            if (canvas != null && (bitmap != null || showField)) {
                 if (!backgrounds.containsKey(canvas)) backgrounds[canvas] = canvas.background
-                val signature = "${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}"
-                if (wallpaperSignature != signature || canvas.background !== wallpaperSurface) {
+                val signature = "${bitmap != null}:${wallpaperVersion}:${p.page}:${config.number("wallpaperDim")}:${config.number("wallpaperFit")}"
+                if (wallpaperSignature != signature || wallpaperSurface == null) {
                     wallpaperSignature = signature
-                    wallpaperSurface = HomepageWallpaper(bitmap, p.page, config.number("wallpaperDim"), config.number("wallpaperFit"))
-                    canvas.background = wallpaperSurface
+                    wallpaperSurface = if (bitmap != null) HomepageWallpaper(bitmap, p.page, config.number("wallpaperDim"), config.number("wallpaperFit"))
+                        else android.graphics.drawable.ColorDrawable(p.page)
+                }
+                val surface = requireNotNull(wallpaperSurface)
+                val expected = if (showField) effects.backdrop(surface) else surface.also { effects.clearBackdrop() }
+                if (canvas.background !== expected) {
+                    canvas.background = expected
+                    expected.callback = canvas
                 }
                 color(find("homepage_container"), Color.TRANSPARENT)
             } else {
+                effects.clearBackdrop()
                 color(canvas, p.page)
                 color(find("homepage_container"), p.page)
             }
@@ -373,7 +440,7 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         fun rowBound(row: View) { styler.invalidate(row); scheduleRows() }
         fun scheduleRows() { if (!closed && !main.hasCallbacks(rowsTask)) main.postDelayed(rowsTask, 16) }
-        fun playback(active: Boolean) { resumed = active; homeMotion.active(active); header?.updatePlayback(active) }
+        fun playback(active: Boolean) { resumed = active; effects.active(active); homeMotion.active(active); header?.updatePlayback(active) }
         fun animatePage(page: Activity) {
             if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config)) return
             val content = page.findViewById<ViewGroup>(android.R.id.content)
@@ -395,6 +462,7 @@ class SettingsHook : IXposedHookLoadPackage {
             scrollBehavior = null; behaviorSaved = false
         }
         private fun restore() {
+            effects.clearBackdrop()
             styler.clear()
             homeMotion.active(false)
             homeMotion.update(emptyList(), root, config)
@@ -418,6 +486,7 @@ class SettingsHook : IXposedHookLoadPackage {
             main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask)
             runCatching { activity.contentResolver.unregisterContentObserver(observer) }
             if (root.viewTreeObserver.isAlive) { root.viewTreeObserver.removeOnGlobalLayoutListener(layout); root.viewTreeObserver.removeOnScrollChangedListener(scroll) }
+            effects.active(false)
             homeMotion.stop(); restoreTouches()
             header?.clearImages(); header = null; Images.release(banner); Images.release(avatar); banner = null; avatar = null
             io.shutdown()

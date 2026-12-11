@@ -20,6 +20,7 @@ object Config {
         "hideEmptyRows" to true, "animateMedia" to true, "respectPowerSaver" to true,
         "motionEnabled" to true, "scrollMotion" to true, "wallpaperEnabled" to true,
         "pressMotion" to true, "pageMotion" to true, "glassCards" to false,
+        "fxEnabled" to false, "fxThirty" to true,
         "referenceOrder" to true, "useCustomColors" to true, "followSystem" to true
     )
     data class Number(val default: Int, val low: Int, val high: Int)
@@ -45,6 +46,13 @@ object Config {
         "idleSpeed" to Number(45, 10, 100), "idleDelay" to Number(2, 0, 15),
         "iconPalette" to Number(0, 0, 3), "wallpaperDim" to Number(34, 0, 90),
         "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
+        "fxScope" to Number(1, 0, 2), "fxAtmosphere" to Number(1, 0, 6),
+        "fxTitles" to Number(1, 0, 4), "fxCards" to Number(1, 0, 4),
+        "fxDensity" to Number(36, 8, 96), "fxSpeed" to Number(35, 5, 100),
+        "fxSize" to Number(2, 1, 10), "fxDrift" to Number(9, 0, 36),
+        "fxOpacity" to Number(32, 5, 90), "fxDirection" to Number(0, 0, 2),
+        "fxShape" to Number(0, 0, 3), "fxCardStrength" to Number(46, 5, 100),
+        "fxCardWidth" to Number(1, 1, 5), "fxCardRadius" to Number(20, 0, 40),
         "studioTransition" to Number(1, 0, 3), "studioScroll" to Number(2, 0, 2),
         "motionStyle" to Number(2, 0, 3), "motionDuration" to Number(260, 120, 600),
         "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
@@ -54,6 +62,8 @@ object Config {
         "bannerTitle" to "", "searchHint" to "Search settings", "preset" to "Reference",
         "pageColor" to "#000000", "cardColor" to "#171717", "accentColor" to "#377DFF",
         "titleColor" to "#F0F0FA", "summaryColor" to "#B8BAC4", "bannerTextColor" to "#FFFFFF",
+        "fxAtmosphereColor" to "#B9D8FF", "fxTitleStart" to "#E2EEFF",
+        "fxTitleEnd" to "#A5B9FF", "fxCardColor" to "#A0C4FF",
         "iconBadgeColor" to "#242424", "iconGlyphColor" to "#F4F4F4",
         "borderColor" to "#DCE2FF", "searchColor" to "#000000", "rowTitles" to "{}"
     )

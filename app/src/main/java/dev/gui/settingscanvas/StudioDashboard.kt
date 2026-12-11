@@ -120,6 +120,8 @@ class StudioDashboard(private val c: Context, private val open: (String) -> Unit
         }
         pair(tile("Icons & type", "Shapes, sizing and fonts", "Icons and typography", "text", false, 0xFFC7C7C7.toInt(), 0xFF1B1B1B.toInt()), tile("Banner & GIF", "Original images and animation", "Banner and image quality", "image", false))
         pair(tile("Presets", "iOS 26, HyperOS and more", "Presets", "grid", false), tile("Colors", "Visual picker and palettes", "Colors", "palette", false))
+        parent.addView(tile("Effects", "Atmosphere, titles and card edges", "Effects", "motion", true),
+            LinearLayout.LayoutParams(-1, c.dp(168)).apply { bottomMargin = c.dp(12) })
         pair(tile("Cards", "Groups, spacing and glass", "Cards and layout", "grid", false), tile("Motion", "Scrolling, presses and pages", "Motion and playback", "motion", false))
         pair(tile("Search & avatar", "Personal photo and search", "Search and avatar", "avatar", false), tile("Live preview", "Check your layout", "Live preview", "home", false))
         pair(tile("Category names", "Custom homepage labels", "Rename categories", "sliders", false), tile("Backup", "Save, import and export presets", "Saved presets", "backup", false))

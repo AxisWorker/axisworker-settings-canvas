@@ -1,0 +1,306 @@
+package dev.gui.settingscanvas
+
+import android.graphics.*
+import android.graphics.drawable.Drawable
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import kotlin.math.*
+import kotlin.random.Random
+
+class EffectsScene(private val host: View, private val isHome: Boolean) {
+    private data class Particle(val x: Float, val y: Float, val speed: Float, val size: Float)
+    private data class TitleInk(val original: Shader?, val shader: Shader, val span: Float)
+    private var config = Bundle()
+    private var started = false
+    private var installed = false
+    private var clock = 0f
+    private var lastFrame = 0L
+    private var nextScan = 0L
+    private val origin = IntArray(2)
+    private val position = IntArray(2)
+    private val visible = Rect()
+    private val target = RectF()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val matrix = Matrix()
+    private val rows = ArrayList<View>(20)
+    private val headings = LinkedHashMap<TextView, TitleInk>()
+    private val keepClear = ArrayList<View>(40)
+    private val density = host.resources.displayMetrics.density
+    private val random = Random(524)
+    private val particles = List(96) { Particle(random.nextFloat(), random.nextFloat(), 0.52f + random.nextFloat(), 0.55f + random.nextFloat()) }
+    private var fieldSurface: Drawable? = null
+    private var fieldBase: Drawable? = null
+
+    fun backdrop(base: Drawable): Drawable {
+        if (fieldBase === base) fieldSurface?.let { return it }
+        fieldBase = base
+        val field = object : Drawable() {
+            override fun draw(canvas: Canvas) {
+                runCatching { drawField(canvas, false, bounds.width(), bounds.height()) }
+            }
+            override fun setAlpha(alpha: Int) {}
+            override fun setColorFilter(colorFilter: ColorFilter?) {}
+            override fun getOpacity() = PixelFormat.TRANSLUCENT
+        }
+        return android.graphics.drawable.LayerDrawable(arrayOf(base, field)).also { fieldSurface = it }
+    }
+
+    fun clearBackdrop() {
+        fieldBase = null
+        fieldSurface = null
+    }
+    private val artwork = object : Drawable() {
+        override fun draw(canvas: Canvas) {
+            runCatching {
+                host.getLocationOnScreen(origin)
+                if (fieldSurface == null) drawField(canvas, true, host.width, host.height)
+                drawCards(canvas)
+            }
+        }
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: ColorFilter?) {}
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
+    private val tick = Runnable { runCatching { frame() }.onFailure { stopDrawing() } }
+
+    fun update(bundle: Bundle) {
+        config = bundle
+        clearInk()
+        nextScan = 0
+        refresh()
+    }
+
+    fun active(value: Boolean) {
+        started = value
+        lastFrame = 0
+        refresh()
+    }
+
+    private fun refresh() {
+        host.removeCallbacks(tick)
+        if (eligible()) host.post(tick) else stopDrawing()
+    }
+
+    private fun eligible(): Boolean {
+        val scope = config.number("fxScope")
+        return started && config.flag("master") && config.flag("fxEnabled") && Motion.allowed(host.context, config) &&
+            (if (isHome) scope != 2 else scope != 0) &&
+            (config.number("fxAtmosphere") != 0 || config.number("fxTitles") != 0 || config.number("fxCards") != 0)
+    }
+
+    private fun frame() {
+        if (!eligible() || !host.isAttachedToWindow || !host.isShown || host.windowVisibility != View.VISIBLE) {
+            stopDrawing()
+            if (started && eligible() && host.isAttachedToWindow) host.postDelayed(tick, 400)
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val fps = if (config.flag("fxThirty")) 33L else 16L
+        if (lastFrame != 0L) clock += (now - lastFrame).coerceAtMost(85L) / 1000f
+        lastFrame = now
+        if (!installed) { host.overlay.add(artwork); installed = true }
+        if (now >= nextScan) { scan(); nextScan = now + 180L }
+        artwork.setBounds(0, 0, host.width, host.height)
+        artwork.invalidateSelf()
+        fieldSurface?.invalidateSelf()
+        for ((view, ink) in headings) {
+            if (view.paint.shader !== ink.shader) continue
+            val phase = clock * speed() * 0.34f
+            matrix.setTranslate((phase % 1f) * ink.span, 0f)
+            ink.shader.setLocalMatrix(matrix)
+            view.invalidate()
+        }
+        host.postDelayed(tick, fps)
+    }
+
+    private fun scan() {
+        rows.clear()
+        keepClear.clear()
+        val titles = linkedSetOf<TextView>()
+        var visited = 0
+        fun visit(view: View, row: View?, toolbar: Boolean) {
+            if (++visited > 480 || view.visibility != View.VISIBLE || !view.getGlobalVisibleRect(visible)) return
+            val parent = view.parent as? ViewGroup
+            val parentIsList = parent != null && (parent is android.widget.AbsListView || parent.javaClass.name.contains("RecyclerView"))
+            val currentRow = if (parentIsList || view.tag == "settings_canvas_effect_card") view else row
+            val inToolbar = toolbar || view.javaClass.simpleName.endsWith("Toolbar")
+            if (view is TextView && view.text.isNotBlank()) {
+                if (keepClear.size < 80) keepClear.add(view)
+                val title = view.id == android.R.id.title || view.tag == "settings_canvas_effect_title" ||
+                    (inToolbar && view.textSize >= 18 * density) ||
+                    (currentRow == null && view.javaClass == TextView::class.java && view.textSize >= 22 * density)
+                if (title && titles.size < 20) titles.add(view)
+                if (title && currentRow is ViewGroup && currentRow !== view &&
+                    currentRow.isClickable && currentRow.width > host.width / 2 &&
+                    rows.size < 18 && currentRow !in rows) rows.add(currentRow)
+            } else if (view is android.widget.ImageView && keepClear.size < 80) {
+                keepClear.add(view)
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i), currentRow, inToolbar)
+        }
+        visit(host, null, false)
+        val it = headings.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.key !in titles) { restore(entry.key, entry.value); it.remove() }
+        }
+        val style = config.number("fxTitles")
+        if (style == 0) return
+        val a = ink("fxTitleStart", 0xFFE2EEFF.toInt())
+        val b = ink("fxTitleEnd", 0xFF9DAEF7.toInt())
+        for (view in titles) {
+            if (view in headings || view.width <= 0) continue
+            val span = maxOf(80f * density, view.paint.measureText(view.text.toString())) * 1.6f
+            val colors = when (style) {
+                1 -> intArrayOf(a, b, a)
+                2 -> intArrayOf(a, a, b, a, a)
+                3 -> intArrayOf(Color.WHITE, a, b, a, Color.WHITE)
+                else -> intArrayOf(a, b, Color.WHITE, b, a)
+            }
+            val shader = LinearGradient(0f, 0f, span, 0f, colors, null, Shader.TileMode.REPEAT)
+            headings[view] = TitleInk(view.paint.shader, shader, span)
+            view.paint.shader = shader
+            view.invalidate()
+        }
+    }
+
+    private fun speed() = config.number("fxSpeed") / 40f
+    private fun ink(key: String, fallback: Int) = runCatching { Color.parseColor(config.value(key)) }.getOrDefault(fallback)
+    private fun place(view: View, output: RectF): Boolean {
+        if (!view.isShown || !view.getGlobalVisibleRect(visible)) return false
+        view.getLocationOnScreen(position)
+        output.set((position[0] - origin[0]).toFloat(), (position[1] - origin[1]).toFloat(),
+            (position[0] - origin[0] + view.width).toFloat(), (position[1] - origin[1] + view.height).toFloat())
+        return output.intersect(0f, 0f, host.width.toFloat(), host.height.toFloat())
+    }
+
+    private fun drawField(canvas: Canvas, protectContent: Boolean, w: Int, h: Int) {
+        val style = config.number("fxAtmosphere")
+        val width = w.toFloat()
+        val height = h.toFloat()
+        if (!started || !eligible() || style == 0 || width <= 0f || height <= 0f) return
+        val color = ink("fxAtmosphereColor", 0xFFB9D8FF.toInt())
+        val alpha = config.number("fxOpacity") * 255 / 100
+        val travel = clock * speed()
+        val direction = when (config.number("fxDirection")) { 1 -> -1f; 2 -> 0f; else -> 1f }
+        canvas.save()
+        if (protectContent) for (view in keepClear) if (place(view, target)) canvas.clipOutRect(target)
+        for (i in 0 until minOf(particles.size, config.number("fxDensity"))) {
+            val p = particles[i]
+            val size = p.size * config.number("fxSize") * density
+            val wobble = sin(travel * (0.4f + p.speed) + p.y * 6) * config.number("fxDrift") * density
+            val multiplier = when (style) { 2 -> 3.3f; 3 -> 0.58f; 5 -> 1.85f; else -> 1f }
+            val dy = travel * p.speed * multiplier * 0.065f
+            val y = wrap(p.y + (if (style == 3) -direction else direction) * dy) * height
+            val x = if (direction == 0f) wrap(p.x + dy) * width + wobble else p.x * width + wobble
+            paint.color = color
+            paint.alpha = (alpha * (0.44f + p.y * 0.56f)).roundToInt().coerceIn(0, 255)
+            paint.strokeWidth = maxOf(1f, size * 0.32f)
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.style = Paint.Style.FILL
+            when (style) {
+                1 -> {
+                    canvas.drawLine(x - size, y, x + size, y, paint)
+                    canvas.drawLine(x, y - size, x, y + size, paint)
+                    canvas.drawLine(x - size * 0.65f, y - size * 0.65f, x + size * 0.65f, y + size * 0.65f, paint)
+                }
+                2 -> canvas.drawLine(x, y, x + (if (direction == 0f) size * 5 else size * 0.45f), y + direction * size * 6, paint)
+                3 -> canvas.drawCircle(x, y, size * 0.85f, paint)
+                4 -> {
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(x, y, size * 1.25f, paint)
+                }
+                5 -> {
+                    val tail = size * 6
+                    canvas.drawLine(x, y, x - tail * 0.75f, y - tail * direction, paint)
+                    canvas.drawCircle(x, y, size * 0.56f, paint)
+                }
+                6 -> when (config.number("fxShape")) {
+                    1 -> canvas.drawRect(x - size, y - size, x + size, y + size, paint)
+                    2 -> {
+                        canvas.save()
+                        canvas.rotate(45f, x, y)
+                        canvas.drawRect(x - size * 0.7f, y - size * 0.7f, x + size * 0.7f, y + size * 0.7f, paint)
+                        canvas.restore()
+                    }
+                    3 -> canvas.drawLine(x - size, y - size, x + size, y + size, paint)
+                    else -> canvas.drawCircle(x, y, size, paint)
+                }
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawCards(canvas: Canvas) {
+        val style = config.number("fxCards")
+        if (style == 0) return
+        val glow = ink("fxCardColor", 0xFFA0C4FF.toInt())
+        val strength = config.number("fxCardStrength") * 255 / 100
+        val thickness = config.number("fxCardWidth") * density
+        val radius = config.number("fxCardRadius") * density
+        val phase = clock * speed()
+        for ((index, view) in rows.withIndex()) {
+            if (!place(view, target)) continue
+            target.inset(thickness / 2, thickness / 2)
+            if (target.isEmpty) continue
+            paint.shader = null
+            paint.color = glow
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = thickness
+            paint.alpha = strength
+            when (style) {
+                1 -> {
+                    val glowLevel = (0.65f + 0.25f * sin(phase * 2f + index * 0.32f))
+                    paint.alpha = (strength * glowLevel).roundToInt().coerceIn(0, 255)
+                    canvas.drawRoundRect(target, radius, radius, paint)
+                }
+                2 -> {
+                    val x = target.left + target.width() * wrap(phase * 0.23f + index * 0.085f)
+                    val band = maxOf(16f, target.width() * 0.24f)
+                    paint.shader = LinearGradient(x - band, 0f, x + band, 0f,
+                        intArrayOf(Color.TRANSPARENT, glow, Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+                    canvas.drawRoundRect(target, radius, radius, paint)
+                }
+                3 -> {
+                    val width = minOf(target.width() * 0.25f, radius * 1.8f)
+                    val shift = width * wrap(phase * 0.66f + index * 0.1f)
+                    canvas.drawLine(target.left + radius, target.top, target.left + radius + shift, target.top, paint)
+                    canvas.drawLine(target.right - radius, target.bottom, target.right - radius - shift, target.bottom, paint)
+                }
+                4 -> {
+                    paint.pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), -phase * 22f * density)
+                    canvas.drawRoundRect(target, radius, radius, paint)
+                    paint.pathEffect = null
+                }
+            }
+        }
+        paint.shader = null
+    }
+
+    private fun wrap(value: Float) = value - floor(value)
+    private fun restore(view: TextView, ink: TitleInk) {
+        if (view.paint.shader === ink.shader) { view.paint.shader = ink.original; view.invalidate() }
+    }
+    private fun clearInk() {
+        headings.forEach { (view, ink) -> restore(view, ink) }
+        headings.clear()
+    }
+    private fun stopDrawing() {
+        if (installed) { host.overlay.remove(artwork); installed = false }
+        fieldSurface?.invalidateSelf()
+        clearInk()
+        rows.clear()
+        keepClear.clear()
+        nextScan = 0
+        lastFrame = 0
+    }
+
+    companion object {
+        val atmosphere = arrayOf("Off", "Snow", "Waterfall", "Embers", "Bubbles", "Meteors", "Custom")
+        val titleStyles = arrayOf("Off", "Iridescent", "Light sweep", "Chrome", "Aurora")
+        val cardStyles = arrayOf("Off", "Pulse outline", "Edge sweep", "Corner tracers", "Moving dashes")
+    }
+}
