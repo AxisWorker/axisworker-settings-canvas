@@ -33,10 +33,21 @@ class ConfigProvider : ContentProvider() {
                     val crash = extras?.getLong("oldestCrash") ?: 0L
                     if (crash > since && now - crash in 0..600_000L) {
                         p.edit().putBoolean("master", false).putBoolean("recoveryActive", true).apply()
+                        Diagnostics.record(c, "recovery", null)
                         Config.notify(c)
                     }
                 }
             }
+        } else if (method == "diagnostic" && Binder.getCallingUid() != Process.myUid()) {
+            Diagnostics.record(c, arg, extras)
+            return Bundle.EMPTY
+        } else if (method == "rotateUnlock" && Binder.getCallingUid() != Process.myUid()) {
+            val p = Config.prefs(c)
+            if (p.getInt("bannerRotation", 0) == 2) {
+                p.edit().putLong("unlockSequence", p.getLong("unlockSequence", 0) + 1).apply()
+                Config.notify(c)
+            }
+            return Bundle.EMPTY
         } else if (method == "itemCatalog" && Binder.getCallingUid() != Process.myUid()) {
             val screen = arg.orEmpty()
             val keys = extras?.getString("keys").orEmpty()
@@ -53,7 +64,13 @@ class ConfigProvider : ContentProvider() {
         if (mode != "r") throw FileNotFoundException("Read only")
         val c = requireNotNull(context)
         val file = when (uri) {
-            Config.IMAGE -> File(c.filesDir, "image.original").takeIf { it.exists() } ?: File(c.filesDir, "header.png")
+            Config.IMAGE -> {
+                val slot = RotatingBanner.slot(Config.snapshot(c))
+                val name = RotatingBanner.names.getOrNull(slot - 1) ?: "image.original"
+                File(c.filesDir, name).takeIf { it.exists() } ?: File(c.filesDir, "image.original").takeIf { it.exists() }
+                    ?: File(c.filesDir, "header.png")
+            }
+            Config.VIDEO -> File(c.filesDir, "banner.mp4")
             Config.WALLPAPER -> File(c.filesDir, "wallpaper.original")
             Config.ICONS -> File(c.filesDir, "category-icons.zip")
             Config.FONT -> File(c.filesDir, "custom-font.original")
@@ -62,7 +79,7 @@ class ConfigProvider : ContentProvider() {
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
-    override fun getType(uri: Uri): String? { checkCaller(); return if (uri == Config.IMAGE || uri == Config.AVATAR || uri == Config.WALLPAPER) "image/*" else null }
+    override fun getType(uri: Uri): String? { checkCaller(); return if (uri == Config.VIDEO) "video/mp4" else if (uri == Config.IMAGE || uri == Config.AVATAR || uri == Config.WALLPAPER) "image/*" else null }
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? { checkCaller(); return null }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = throw SecurityException("Read only")
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = throw SecurityException("Read only")

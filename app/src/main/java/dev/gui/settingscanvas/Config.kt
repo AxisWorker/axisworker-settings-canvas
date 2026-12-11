@@ -12,8 +12,13 @@ object Config {
     val WALLPAPER: Uri = Uri.parse("content://$AUTHORITY/wallpaper")
     val FONT: Uri = Uri.parse("content://$AUTHORITY/font")
     val ICONS = Uri.parse("content://$AUTHORITY/icons")
+    val VIDEO = Uri.parse("content://$AUTHORITY/video")
     val flags = linkedMapOf(
-        "master" to true, "adaptiveEffects" to true, "customIconPack" to false, "highContrast" to false, "customHomepage" to true, "enabled" to true,
+        "master" to true, "fixedHeader" to false, "avatarPulse" to false, "videoEnabled" to false, "ghostCards" to false,
+        "reducedMotion" to false, "debugLayout" to false, "diagnosticSample" to false,
+        "categoryHaptics" to false, "transitionHaptics" to false, "hapticSync" to false, "interactionSound" to false,
+        "focusOutline" to false, "showEditorTips" to true, "grayscale" to false,
+        "dynamicShadow" to false, "showFirstVisitGreeting" to false, "adaptiveEffects" to true, "customIconPack" to false, "highContrast" to false, "customHomepage" to true, "enabled" to true,
         "showGreeting" to true, "timeGreeting" to true, "showSubtitle" to true,
         "hideSearch" to false, "hideAvatar" to false, "showBannerTitle" to true,
         "cards" to true, "groupCards" to true, "coloredIcons" to true,
@@ -50,6 +55,14 @@ object Config {
         "wallpaperFit" to Number(0, 0, 2), "wallpaperCardOpacity" to Number(80, 30, 100),
         "transitionStyle" to Number(0, 0, 5), "blurIntensity" to Number(65, 0, 100),
         "springStiffness" to Number(380, 150, 800), "springDamping" to Number(82, 50, 100),
+        "headerClock" to Number(0, 0, 3), "quoteMode" to Number(0, 0, 2),
+        "bannerRotation" to Number(0, 0, 2), "rotationHours" to Number(4, 1, 24),
+        "bannerStyle" to Number(0, 0, 3), "waveOpacity" to Number(14, 0, 80), "titleMask" to Number(0, 0, 90),
+        "fontScale" to Number(100, 75, 160), "letterTracking" to Number(0, -4, 12), "lineSpacing" to Number(0, 0, 12),
+        "titleCase" to Number(0, 0, 2), "warmOverlay" to Number(0, 0, 35), "paletteSchedule" to Number(0, 0, 2),
+        "paletteStart" to Number(18, 0, 23), "paletteEnd" to Number(6, 0, 23),
+        "avatarBorder" to Number(0, 0, 7), "fxScroll" to Number(0, 0, 100), "fxTilt" to Number(0, 0, 100),
+        "fxNotify" to Number(0, 0, 2), "entryStagger" to Number(0, 0, 75), "hapticStrength" to Number(1, 0, 2),
         "motionCurve" to Number(0, 0, 3), "entryCurve" to Number(0, 0, 3), "pressCurve" to Number(0, 0, 3), "particleTouch" to Number(0, 0, 2),
         "bannerBrightness" to Number(0, -60, 60), "bannerContrast" to Number(100, 40, 180),
         "bannerSaturation" to Number(100, 0, 180), "bannerBlur" to Number(0, 0, 12), "bannerSepia" to Number(0, 0, 100),
@@ -67,6 +80,9 @@ object Config {
         "motionDistance" to Number(16, 4, 36), "cardOpacity" to Number(94, 50, 100)
     )
     val strings = linkedMapOf(
+        "greetingQuotes" to "", "greetingEvents" to "", "firstVisitGreeting" to "Welcome back, {name}",
+        "avatarBorderColor" to "#FFFFFF", "bannerStartColor" to "#123665", "bannerEndColor" to "#062452",
+        "sunsetCity" to "", "searchAliases" to "{}", "renamedPalette" to "{}",
         "itemRules" to "{}", "categoryCards" to "{}", "homepageOrder" to "[]",
         "motionExclusions" to "", "gestureTransitions" to "{}",
         "name" to "", "title" to "", "subtitle" to "Make it yours.",
@@ -94,12 +110,23 @@ object Config {
         if (p.getBoolean("recoveryActive", false)) putBoolean("master", false)
         numbers.forEach { (k, v) -> putInt(k, p.getInt(k, v.default).coerceIn(v.low, v.high)) }
         strings.forEach { (k, v) -> putString(k, p.getString(k, v) ?: v) }
+        putInt("rotationAssets", RotatingBanner.names.indices.fold(0) { acc, i ->
+            if (java.io.File(c.filesDir, RotatingBanner.names[i]).exists()) acc or (1 shl (i + 1)) else acc
+        })
+        putLong("rotationVersion", p.getLong("rotationVersion", 0))
+        putLong("unlockSequence", p.getLong("unlockSequence", 0))
+        putLong("videoVersion", p.getLong("videoVersion", 0))
         putLong("iconsVersion", p.getLong("iconsVersion", 0))
         putLong("fontVersion", p.getLong("fontVersion", 0))
         putLong("wallpaperVersion", p.getLong("wallpaperVersion", 0))
         putLong("imageVersion", p.getLong("imageVersion", 0))
         putLong("avatarVersion", p.getLong("avatarVersion", 0))
     }
-    fun textLimit(key: String) = if (key == "itemRules") 65_536 else if (key in setOf("rowTitles", "categoryCards", "homepageOrder", "gestureTransitions")) 8192 else 160
+    fun textLimit(key: String) = when (key) {
+        "itemRules" -> 65_536
+        "greetingQuotes" -> 24_000
+        "rowTitles", "categoryCards", "homepageOrder", "gestureTransitions", "greetingEvents", "searchAliases", "renamedPalette" -> 8192
+        else -> 160
+    }
     fun notify(c: Context) = c.contentResolver.notifyChange(URI, null)
 }

@@ -20,7 +20,8 @@ class RowStyler {
         val minimumHeight: Int, val clip: Boolean, val width: Int?, val height: Int?,
         val margins: IntArray?, val textSize: Float?, val colors: ColorStateList?,
         val typeface: Typeface?, val visibility: Int, val tint: ColorStateList?,
-        val image: Drawable?, val scaleType: ImageView.ScaleType?, val text: CharSequence?
+        val image: Drawable?, val scaleType: ImageView.ScaleType?, val text: CharSequence?,
+        val tracking: Float?, val spacing: Float?, val spacingMultiplier: Float?, val elevation: Float
     )
     private val original = WeakHashMap<View, Saved>()
     private val signatures = WeakHashMap<View, String>()
@@ -32,11 +33,12 @@ class RowStyler {
             (lp as? ViewGroup.MarginLayoutParams)?.let { intArrayOf(it.leftMargin, it.topMargin, it.rightMargin, it.bottomMargin) },
             (v as? TextView)?.textSize, (v as? TextView)?.textColors, (v as? TextView)?.typeface, v.visibility,
             (v as? ImageView)?.imageTintList, (v as? ImageView)?.drawable?.constantState?.newDrawable()?.mutate() ?: (v as? ImageView)?.drawable,
-            (v as? ImageView)?.scaleType, (v as? TextView)?.text)
+            (v as? ImageView)?.scaleType, (v as? TextView)?.text, (v as? TextView)?.letterSpacing,
+            (v as? TextView)?.lineSpacingExtra, (v as? TextView)?.lineSpacingMultiplier, v.elevation)
     }
     private fun restore(v: View, restoreText: Boolean) {
         original.remove(v)?.let { s ->
-            v.background = s.background; v.foreground = s.foreground
+            v.background = s.background; v.foreground = s.foreground; v.elevation = s.elevation
             v.setPadding(s.padding[0], s.padding[1], s.padding[2], s.padding[3])
             v.minimumHeight = s.minimumHeight; v.clipToOutline = s.clip; v.visibility = s.visibility
             v.layoutParams?.let { lp ->
@@ -49,6 +51,8 @@ class RowStyler {
                 if (s.textSize != null) v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s.textSize)
                 if (s.colors != null) v.setTextColor(s.colors)
                 v.typeface = s.typeface
+                s.tracking?.let { v.letterSpacing = it }
+                if (s.spacing != null && s.spacingMultiplier != null) v.setLineSpacing(s.spacing, s.spacingMultiplier)
                 if (restoreText && modifiedTitles[v] == v.text.toString()) v.text = s.text
                 modifiedTitles.remove(v)
             }
@@ -102,14 +106,20 @@ class RowStyler {
                     val sheen = if (Color.red(p.card) > 160) 0xEAFFFFFF.toInt() else 0xCC343841.toInt()
                     colors = intArrayOf(sheen, base)
                 } else {
-                    val opacity = if (!b.flag("highContrast") && b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0) b.number("wallpaperCardOpacity") else 100
+                    val opacity = if (b.flag("ghostCards") && !b.flag("highContrast")) 36 else if (!b.flag("highContrast") && b.flag("wallpaperEnabled") && b.getLong("wallpaperVersion") > 0) b.number("wallpaperCardOpacity") else 100
                     setColor((p.card and 0x00FFFFFF) or ((opacity * 255 / 100) shl 24))
                 }
                 cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
                 if (cardStyle == 3) { setColor(Color.TRANSPARENT); setStroke(c.dp(maxOf(1, b.number("cardBorder"))), p.outline) }
+                else if (b.flag("focusOutline")) setStroke(c.dp(maxOf(2, b.number("cardBorder"))),
+                    ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(p.accent, if (b.number("cardBorder") > 0) p.outline else Color.TRANSPARENT)))
                 else if (b.number("cardBorder") > 0) setStroke(c.dp(b.number("cardBorder")), p.outline)
             }
-            row.background = RippleDrawable(ColorStateList.valueOf(0x33888888), bg, null)
+            row.background = RippleDrawable(ColorStateList.valueOf(if (b.flag("ghostCards")) (p.accent and 0xFFFFFF) or 0x55000000 else 0x33888888), bg, null)
+            if (b.flag("dynamicShadow")) {
+                row.elevation = c.dp(5).toFloat()
+                row.outlineSpotShadowColor = p.accent
+            }
             row.clipToOutline = true
             row.foreground = null
         } else if (cardStyle == 4) {
@@ -133,15 +143,25 @@ class RowStyler {
         }
         (row.findViewById<View>(android.R.id.title) as? TextView)?.let { title ->
             remember(title)
-            title.textSize = b.number("titleSize").toFloat()
+            title.textSize = VisualExtras.textScale(b, b.number("titleSize"))
+            if (b.number("letterTracking") != 0) title.letterSpacing = b.number("letterTracking") / 100f
+            if (b.number("lineSpacing") != 0) title.setLineSpacing(c.dp(b.number("lineSpacing")).toFloat(), 1f)
             title.typeface = Typeface.create(b.font(c), if (b.flag("boldTitles")) Typeface.BOLD else Typeface.NORMAL)
             title.setTextColor(p.title)
             val override = runCatching { JSONObject(b.value("rowTitles")).optString(key) }.getOrDefault("")
-            if (override.isNotBlank()) { title.text = override; modifiedTitles[title] = override }
+            val text = override.ifBlank { title.text.toString() }
+            val changed = when (b.number("titleCase")) {
+                1 -> text.uppercase(c.resources.configuration.locales[0])
+                2 -> text.replaceFirstChar { it.titlecase(c.resources.configuration.locales[0]) }
+                else -> text
+            }
+            if (override.isNotBlank() || changed != text) { title.text = changed; modifiedTitles[title] = changed }
         }
         (row.findViewById<View>(android.R.id.summary) as? TextView)?.let { summary ->
             remember(summary)
-            summary.textSize = b.number("summarySize").toFloat()
+            summary.textSize = VisualExtras.textScale(b, b.number("summarySize"))
+            if (b.number("letterTracking") != 0) summary.letterSpacing = b.number("letterTracking") / 100f
+            if (b.number("lineSpacing") != 0) summary.setLineSpacing(c.dp(b.number("lineSpacing")).toFloat(), 1f)
             summary.typeface = b.font(c)
             summary.setTextColor(p.summary)
             if (b.flag("hideSummaries")) summary.visibility = View.GONE

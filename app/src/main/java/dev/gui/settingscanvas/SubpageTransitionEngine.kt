@@ -278,10 +278,14 @@ internal class SubpageTransitionEngine(private val reader: Executor) {
         state.transition = front
         state.background = behind
         val owner = WeakReference(page)
+        config?.let { if (it.flag("transitionHaptics")) VisualExtras.haptic(view, it) }
         front.spring(1f, 0f, frame = { amount ->
             front.drive(amount, layered = behind != null)
             behind?.drive(((0.94f - amount) / 0.94f).coerceIn(0f, 1f) * 0.92f, outgoing = true)
-        }) { owner.get()?.let(::clearAnimation) }
+        }) {
+            config?.let { if (it.flag("hapticSync") && view.isAttachedToWindow) VisualExtras.haptic(view, it) }
+            owner.get()?.let(::clearAnimation)
+        }
     }
 
     private fun updateBack(page: Activity) {

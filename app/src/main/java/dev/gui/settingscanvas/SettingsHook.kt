@@ -171,6 +171,7 @@ class SettingsHook : IXposedHookLoadPackage {
 
     private class SubpageEffects(private val page: Activity, private val reader: java.util.concurrent.Executor) {
         private val scene = EffectsScene(page.window.decorView, false)
+        private val decorExtras = CanvasOverlay(page.window.decorView)
         private val contrast = SettingsContrast(page.window.decorView)
         private val resolver = page.contentResolver
         private var watching = false
@@ -182,8 +183,10 @@ class SettingsHook : IXposedHookLoadPackage {
 
         fun resume() {
             running = true
+            reader.execute { Diagnostics.send(page, "subpage") }
             if (!watching) watching = runCatching { resolver.registerContentObserver(Config.URI, true, changes) }.isSuccess
             scene.active(true)
+            decorExtras.active(true)
             read()
         }
 
@@ -191,13 +194,14 @@ class SettingsHook : IXposedHookLoadPackage {
             running = false
             generation++
             scene.active(false)
+            decorExtras.active(false)
             contrast.active(false)
             if (watching) runCatching { resolver.unregisterContentObserver(changes) }
             watching = false
         }
 
         fun close() = pause()
-        fun particleTouch(event: MotionEvent) { scene.touch(event.rawX, event.rawY) }
+        fun particleTouch(event: MotionEvent) { scene.touch(event.rawX, event.rawY); decorExtras.touch(event.rawX, event.rawY) }
 
         private fun read() {
             val ticket = ++generation
@@ -206,6 +210,7 @@ class SettingsHook : IXposedHookLoadPackage {
                 page.runOnUiThread {
                     if (running && ticket == generation) {
                         val current = options ?: Bundle().apply { putBoolean("fxEnabled", false) }
+                        decorExtras.update(current)
                         scene.update(if (ItemRules.isExcluded(page, current)) Bundle(current).apply { putBoolean("fxEnabled", false) } else current)
                         runCatching { NativeItemRules.update(page, current) }.getOrDefault(emptyMap()).forEach { (screen, keys) ->
                             reader.execute { runCatching { resolver.call(Config.URI, "itemCatalog", screen, Bundle().apply { putString("keys", keys) }) } }
@@ -225,6 +230,35 @@ class SettingsHook : IXposedHookLoadPackage {
         private var revision = 0
         private var loadGeneration = 0
         private var recoveryChecked = false
+        private val sample = Diagnostics.Sample(activity, io)
+        private var missingLayout = false
+        private var receiverAttached = false
+        private var lastPageColor: Int? = null
+        private val minute = object : Runnable {
+            override fun run() {
+                if (closed || !resumed) return
+                if (loaded && config.flag("master")) runCatching {
+                    val value = Palette(activity, config).page
+                    if (lastPageColor != value) {
+                        lastPageColor = value
+                        revision++
+                        styler.clear()
+                        applyLayout()
+                        rebuildHeader()
+                        scheduleRows()
+                    }
+                    if (config.number("bannerRotation") == 1) requestImages()
+                }
+                main.postDelayed(this, 15000)
+            }
+        }
+        private val unlock = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_USER_PRESENT && config.number("bannerRotation") == 2 && !closed) {
+                    io.execute { runCatching { activity.contentResolver.call(Config.URI, "rotateUnlock", null, null) } }
+                }
+            }
+        }
         private var config = Bundle()
         private var loaded = false
         private var header: HomeHeader? = null
@@ -233,6 +267,7 @@ class SettingsHook : IXposedHookLoadPackage {
         private var imageKey = ""
         private val styler = RowStyler()
         private val effects = EffectsScene(activity.window.decorView, true)
+        private val decorExtras = CanvasOverlay(activity.window.decorView)
         private val homeMotion = HomeMotion(activity.window.decorView)
         private var wallpaper: android.graphics.Bitmap? = null
         private var wallpaperVersion = -1L
@@ -252,11 +287,12 @@ class SettingsHook : IXposedHookLoadPackage {
         private var originalScrollBar: Boolean? = null
         private var originalListScrollBar: Boolean? = null
         private val reloadTask = Runnable { load() }
-        private val rowsTask = Runnable { runCatching { applyRows() }.onFailure { XposedBridge.log(it) } }
+        private val rowsTask = Runnable { runCatching { applyRows() }.onFailure { XposedBridge.log(it); io.execute { Diagnostics.send(activity, "rows_failed") } } }
         private val observer = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) { main.removeCallbacks(reloadTask); main.postDelayed(reloadTask, 180) }
         }
         private val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            decorExtras.updateBounds()
             if (loaded) runCatching { applyLayout(); scheduleRows(); requestImages() }
         }
         private val scroll = android.view.ViewTreeObserver.OnScrollChangedListener {
@@ -271,9 +307,16 @@ class SettingsHook : IXposedHookLoadPackage {
             val listOffset = if (list == null) 0 else runCatching {
                 XposedHelpers.callMethod(list, "computeVerticalScrollOffset") as Int
             }.getOrDefault(0)
-            homeMotion.scroll((viewport?.scrollY ?: 0) + listOffset)
+            val offset = (viewport?.scrollY ?: 0) + listOffset
+            homeMotion.scroll(offset)
+            effects.scroll(offset)
+            header?.translationY = if (config.flag("fixedHeader")) (viewport?.scrollY ?: 0).toFloat() else 0f
         }
         fun start() {
+            io.execute { Diagnostics.send(activity, "homepage") }
+            receiverAttached = runCatching {
+                activity.registerReceiver(unlock, android.content.IntentFilter(Intent.ACTION_USER_PRESENT), android.content.Context.RECEIVER_EXPORTED)
+            }.isSuccess
             runCatching { activity.contentResolver.registerContentObserver(Config.URI, true, observer) }.onFailure { XposedBridge.log(it) }
             root.viewTreeObserver.addOnGlobalLayoutListener(layout)
             root.viewTreeObserver.addOnScrollChangedListener(scroll)
@@ -307,15 +350,18 @@ class SettingsHook : IXposedHookLoadPackage {
                         homeMotion.stop()
                         restoreTouches()
                         config = b
+                        lastPageColor = Palette(activity, b).page
+                        if (resumed && b.flag("diagnosticSample")) sample.start()
                         effects.update(b)
+                        decorExtras.update(b)
                         effects.active(resumed)
                         loaded = true
                         revision++
                         runCatching {
                             if (!b.flag("master")) restore()
                             else { applyLayout(); rebuildHeader(); scheduleRows(); requestImages() }
-                        }.onFailure { XposedBridge.log(it) }
-                    }.onFailure { XposedBridge.log(it) }
+                        }.onFailure { XposedBridge.log(it); io.execute { Diagnostics.send(activity, "layout_failed") } }
+                    }.onFailure { XposedBridge.log(it); io.execute { Diagnostics.send(activity, "snapshot_failed") } }
                 }
             }
         }
@@ -346,7 +392,7 @@ class SettingsHook : IXposedHookLoadPackage {
             if (host.parent !== viewport) return false
             header = HomeHeader(activity).apply {
                 onSearch = { openSearch() }
-                onSearchLong = { SettingsLinks.show(activity, ::openSearch) }
+                onSearchLong = { SettingsLinks.show(activity, config, ::openSearch) }
                 onAvatar = { openAvatar() }
             }
             host.addView(header, 0, LinearLayout.LayoutParams(-1, -2))
@@ -360,6 +406,11 @@ class SettingsHook : IXposedHookLoadPackage {
         private fun applyLayout() {
             if (closed || !config.flag("master")) return
             val custom = config.flag("customHomepage") && ensureHeader()
+            if (!custom && config.flag("customHomepage") && !missingLayout && root.isLaidOut) {
+                missingLayout = true
+                io.execute { Diagnostics.send(activity, "missing_header") }
+            }
+            header?.elevation = if (config.flag("fixedHeader")) activity.dp(8).toFloat() else 0f
             header?.let { hide(it, !custom) }
             val appbar = find("app_bar")
             hide(appbar, custom)
@@ -444,7 +495,7 @@ class SettingsHook : IXposedHookLoadPackage {
             }
             val width = ((header?.width?.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels) - activity.dp(b.number("margin") * 2)).coerceAtLeast(activity.dp(120))
             val height = activity.dp(b.number("height"))
-            val key = "${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}:${b.flag("enabled")}:${b.flag("hideAvatar")}"
+            val key = "${b.getLong("imageVersion")}:${b.getLong("rotationVersion")}:${RotatingBanner.slot(b)}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}:${b.flag("enabled")}:${b.flag("hideAvatar")}"
             if (imageKey == key) return
             imageKey = key
             io.execute {
@@ -536,11 +587,16 @@ class SettingsHook : IXposedHookLoadPackage {
                 val first = !config.flag("groupCards") || previous == null || RowStyler.group(items[previous].key) != group
                 val last = !config.flag("groupCards") || next == null || RowStyler.group(items[next].key) != group
                 styler.apply(row, item.key, first, last, config, revision, previous == null)
-                if (config.flag("pressMotion") && !touchListeners.containsKey(row)) runCatching {
+                if ((config.flag("pressMotion") || config.flag("categoryHaptics") || config.flag("interactionSound")) && !touchListeners.containsKey(row)) runCatching {
                     val listenerInfo = XposedHelpers.callMethod(row, "getListenerInfo")
                     val native = XposedHelpers.getObjectField(listenerInfo, "mOnTouchListener") as? View.OnTouchListener
                     touchListeners[row] = native
-                    row.setOnTouchListener { view, event -> Motion.press(view, event, config); native?.onTouch(view, event) ?: false }
+                    row.setOnTouchListener { view, event ->
+                        Motion.press(view, event, config)
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN && config.flag("categoryHaptics")) VisualExtras.haptic(view, config)
+                        if (event.actionMasked == MotionEvent.ACTION_UP) VisualExtras.sound(view, config)
+                        native?.onTouch(view, event) ?: false
+                    }
                 }
                 motionRows.add(row)
             }
@@ -549,10 +605,21 @@ class SettingsHook : IXposedHookLoadPackage {
             scrollPosition()
             header?.updatePlayback(resumed)
         }
-        fun particleTouch(event: MotionEvent) { effects.touch(event.rawX, event.rawY) }
+        fun particleTouch(event: MotionEvent) { effects.touch(event.rawX, event.rawY); decorExtras.touch(event.rawX, event.rawY) }
         fun rowBound(row: View) { styler.invalidate(row); scheduleRows() }
         fun scheduleRows() { if (!closed && !main.hasCallbacks(rowsTask)) main.postDelayed(rowsTask, 16) }
-        fun playback(active: Boolean) { resumed = active; effects.active(active); homeMotion.active(active); header?.updatePlayback(active) }
+        fun playback(active: Boolean) {
+            resumed = active
+            effects.active(active)
+            decorExtras.active(active)
+            homeMotion.active(active)
+            header?.updatePlayback(active)
+            main.removeCallbacks(minute)
+            if (active) {
+                main.post(minute)
+                if (config.flag("diagnosticSample")) sample.start()
+            } else sample.stop()
+        }
         fun animatePage(page: Activity) {
             if (!config.flag("master") || !config.flag("pageMotion") || !Motion.allowed(page, config) || ItemRules.isExcluded(page, config)) return
             val content = page.findViewById<ViewGroup>(android.R.id.content)
@@ -595,10 +662,13 @@ class SettingsHook : IXposedHookLoadPackage {
         }
         fun close() {
             closed = true
-            main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask)
+            main.removeCallbacks(reloadTask); main.removeCallbacks(rowsTask); main.removeCallbacks(minute)
+            sample.stop()
+            if (receiverAttached) runCatching { activity.unregisterReceiver(unlock) }
             runCatching { activity.contentResolver.unregisterContentObserver(observer) }
             if (root.viewTreeObserver.isAlive) { root.viewTreeObserver.removeOnGlobalLayoutListener(layout); root.viewTreeObserver.removeOnScrollChangedListener(scroll) }
             effects.active(false)
+            decorExtras.active(false)
             homeMotion.stop(); restoreTouches()
             header?.clearImages(); header = null; Images.release(banner); Images.release(avatar); banner = null; avatar = null
             io.shutdown()

@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
         if (key in Config.flags || key in Config.numbers || key in Config.strings || key == "recoveryActive") {
             val next = StudioState.json(Config.snapshot(this))
             if (!skipHistory && !(key == "recoveryActive" || (key == "master" && Config.prefs(this).getBoolean("recoveryActive", false)))) history.record(next)
-            worker.execute { runCatching { StudioState.save(applicationContext, next, apkVersion) } }
+            worker.execute { runCatching {
+                StudioState.save(applicationContext, next, apkVersion)
+                if (!skipHistory) StudioArchive.record(applicationContext, next)
+            } }
         }
     }
     private val pickFont = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -68,6 +71,50 @@ class MainActivity : ComponentActivity() {
     }
     private val pickIconFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) importIcons(uri, true)
+    }
+    private val exportDiagnostics = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) worker.execute {
+            val saved = runCatching {
+                requireNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use { it.write(Diagnostics.report(this)) }
+            }.isSuccess
+            runOnUiThread { if (!isDestroyed) toast(if (saved) "Report exported" else "Could not export report") }
+        }
+    }
+    private val pickQuotes = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) worker.execute {
+            val lines = runCatching {
+                requireNotNull(contentResolver.openInputStream(uri)).use {
+                    val bytes = it.readNBytes(48_001)
+                    require(bytes.size <= 48_000)
+                    bytes.toString(Charsets.UTF_8).lineSequence().map(String::trim).filter(String::isNotEmpty)
+                        .take(300).map { it.take(160) }.joinToString("\n").take(Config.textLimit("greetingQuotes"))
+                }
+            }.getOrNull()
+            runOnUiThread {
+                if (!isDestroyed) {
+                    if (lines.isNullOrBlank()) toast("Choose a non-empty UTF-8 text file")
+                    else { changed("greetingQuotes", lines); showPage("Homepage and greeting") }
+                }
+            }
+        }
+    }
+    private val pickBannerVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) worker.execute {
+            val imported = runCatching { VideoBanner.import(this, uri) }.isSuccess
+            runOnUiThread { if (!isDestroyed) {
+                if (imported) showPage("Banner and image quality")
+                else toast("Choose a valid MP4, up to 30 seconds, 1920 px and 24 MB")
+            } }
+        }
+    }
+    private val pickRotation = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) worker.execute {
+            val result = runCatching { RotatingBanner.import(this, uris) }
+            runOnUiThread { if (!isDestroyed) {
+                if (result.isSuccess) { toast("Saved up to three rotation images"); updatePreview() }
+                else toast("Choose valid images under 12 MB each")
+            } }
+        }
     }
     private var pickingAvatar = false
     private var pickingWallpaper = false
@@ -318,9 +365,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun changed(key: String, value: Any) {
         val e = Config.prefs(this).edit().putString("preset", "Custom")
+        val stats = getSharedPreferences("studio-usage", 0)
+        stats.edit().putInt(key, (stats.getInt(key, 0) + 1).coerceAtMost(100_000)).apply()
         if (key == "master" && value == true) e.putBoolean("recoveryActive", false)
             .putLong("recoverySince", System.currentTimeMillis())
-        when (value) { is Boolean -> e.putBoolean(key, value); is Int -> e.putInt(key, value); is String -> e.putString(key, value) }
+        when (value) { is Boolean -> e.putBoolean(key, value); is Int -> e.putInt(key, value); is String -> e.putString(key, value.take(Config.textLimit(key))) }
         e.apply()
         presetButton?.text = "Preset: Custom"
         motionConfig = Config.snapshot(this)
@@ -442,9 +491,248 @@ class MainActivity : ComponentActivity() {
         }
         swatch(selected)
         button.setOnClickListener {
-            ColorPicker.show(this, title, Config.snapshot(this).value(key)) { value -> changed(key, value); swatch(android.graphics.Color.parseColor(value)) }
+            ColorPicker.show(this, title, Config.snapshot(this).value(key)) { value ->
+                rememberColor(value)
+                changed(key, value)
+                swatch(android.graphics.Color.parseColor(value))
+            }
         }
     }
+    private fun multiline(key: String, title: String, hint: String) {
+        val value = EditText(this).apply {
+            setText(Config.snapshot(this@MainActivity).value(key))
+            this.hint = hint
+            minLines = 4
+            maxLines = 10
+        }
+        MaterialAlertDialogBuilder(this).setTitle(title).setView(value).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> changed(key, value.text.toString()) }.show()
+    }
+
+    private fun report() {
+        val details = TextView(this).apply {
+            text = Diagnostics.report(this@MainActivity)
+            setTextIsSelectable(true)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        val content = ScrollView(this).apply { addView(details) }
+        MaterialAlertDialogBuilder(this).setTitle("Settings Canvas diagnostics").setView(content)
+            .setNeutralButton("Export report") { _, _ -> exportDiagnostics.launch("SettingsCanvas-Diagnostics.txt") }
+            .setPositiveButton("Close", null).show()
+    }
+
+    private fun choosePalette(body: LinearLayout) {
+        button(body, "Named palettes and color-vision palettes") {
+            val names = VisualExtras.palettes.keys.toTypedArray()
+            MaterialAlertDialogBuilder(this).setTitle("Apply a color palette").setItems(names) { _, which ->
+                val settings = JSONObject().put("preset", "Custom").put("useCustomColors", true).put("followSystem", false)
+                VisualExtras.colorKeys.zip(VisualExtras.palettes.getValue(names[which])).forEach { (key, value) -> settings.put(key, value) }
+                StudioState.apply(this, settings)
+                showPage("Colors")
+            }.show()
+        }
+        button(body, "Edit and save a named palette") { paletteEditor() }
+        button(body, "Color history") { recentColors() }
+        button(body, "Pick accent from the background photo") { eyedropper() }
+    }
+
+    private fun paletteEditor() {
+        val values = JSONObject()
+        val original = Config.snapshot(this)
+        val form = column().apply { setPadding(dp(18), 0, dp(18), 0) }
+        val name = EditText(this).apply { hint = "Palette name"; setSingleLine() }
+        form.addView(name)
+        VisualExtras.colorKeys.forEach { key ->
+            val label = button(form, "$key · ${original.value(key)}") {}
+            label.setOnClickListener {
+                ColorPicker.show(this, key, values.optString(key, original.value(key))) {
+                    values.put(key, it)
+                    rememberColor(it)
+                    label.text = "$key · $it"
+                }
+            }
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Palette editor")
+            .setView(ScrollView(this).apply { addView(form) }).setNegativeButton("Cancel", null)
+            .setNeutralButton("Saved palettes") { _, _ -> savedPalettes() }
+            .setPositiveButton("Save") { _, _ ->
+                val key = name.text.toString().trim().take(40)
+                if (key.isEmpty()) { toast("Give the palette a name"); return@setPositiveButton }
+                val prefs = getSharedPreferences("canvas-palettes", 0)
+                if (prefs.all.size >= 24 && !prefs.contains(key)) { toast("Saved palette limit reached"); return@setPositiveButton }
+                VisualExtras.colorKeys.forEach { if (!values.has(it)) values.put(it, original.value(it)) }
+                prefs.edit().putString(key, values.toString()).apply()
+                toast("Saved $key")
+            }.create()
+        dialog.show()
+    }
+
+    private fun savedPalettes() {
+        val p = getSharedPreferences("canvas-palettes", 0)
+        val names = p.all.keys.sorted().toTypedArray()
+        if (names.isEmpty()) { toast("No saved palettes"); return }
+        MaterialAlertDialogBuilder(this).setTitle("Saved palettes").setItems(names) { _, index ->
+            val name = names[index]
+            val colors = JSONObject(p.getString(name, "{}").orEmpty())
+            MaterialAlertDialogBuilder(this).setTitle(name)
+                .setPositiveButton("Apply") { _, _ ->
+                    StudioState.apply(this, colors.put("useCustomColors", true).put("followSystem", false).put("preset", "Custom"))
+                    showPage("Colors")
+                }.setNeutralButton("Delete") { _, _ -> p.edit().remove(name).apply() }.setNegativeButton("Cancel", null).show()
+        }.show()
+    }
+
+    private fun rememberColor(color: String) {
+        val prefs = getSharedPreferences("canvas-colors", 0)
+        val recent = prefs.getString("history", "").orEmpty().lineSequence().filter(String::isNotBlank).toList()
+        prefs.edit().putString("history", (listOf(color) + recent).distinct().take(10).joinToString("\n")).apply()
+    }
+
+    private fun recentColors() {
+        val colors = getSharedPreferences("canvas-colors", 0).getString("history", "").orEmpty()
+            .lineSequence().filter(String::isNotBlank).toList().toTypedArray()
+        if (colors.isEmpty()) { toast("Pick a color first"); return }
+        MaterialAlertDialogBuilder(this).setTitle("Use a recent color as the accent").setItems(colors) { _, which ->
+            changed("accentColor", colors[which])
+            showPage("Colors")
+        }.show()
+    }
+
+    private fun eyedropper() {
+        worker.execute {
+            val photo = Images.wallpaper(this)
+            runOnUiThread {
+                if (isDestroyed) { photo?.recycle(); return@runOnUiThread }
+                if (photo == null) { toast("Choose a background photo first"); return@runOnUiThread }
+                val image = ImageView(this).apply {
+                    setImageBitmap(photo)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
+                    contentDescription = "Background photo color picker"
+                }
+                val dialog = MaterialAlertDialogBuilder(this).setTitle("Tap a color in your photo").setView(image)
+                    .setNegativeButton("Close", null).create()
+                image.setOnTouchListener { _, event ->
+                    if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                        val inverse = android.graphics.Matrix()
+                        val point = floatArrayOf(event.x, event.y)
+                        if (image.imageMatrix.invert(inverse)) {
+                            inverse.mapPoints(point)
+                            val x = point[0].toInt()
+                            val y = point[1].toInt()
+                            if (x in 0 until photo.width && y in 0 until photo.height) {
+                                val color = String.format(java.util.Locale.ROOT, "#%06X", photo.getPixel(x, y) and 0xFFFFFF)
+                                rememberColor(color)
+                                changed("accentColor", color)
+                                image.performClick()
+                                dialog.dismiss()
+                                showPage("Colors")
+                            }
+                        }
+                    }
+                    true
+                }
+                dialog.setOnDismissListener { image.setImageDrawable(null) }
+                dialog.show()
+            }
+        }
+    }
+
+    private fun editSearchAliases() {
+        val choices = SettingsLinks.titles
+        MaterialAlertDialogBuilder(this).setTitle("Choose a Settings shortcut").setItems(choices) { _, which ->
+            val label = choices[which]
+            val aliases = ItemRules.json(Config.snapshot(this), "searchAliases")
+            val field = EditText(this).apply { hint = "Keywords, separated by spaces"; setSingleLine(); setText(aliases.optString(label)) }
+            MaterialAlertDialogBuilder(this).setTitle(label).setView(field).setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    val input = field.text.toString().trim().take(80)
+                    if (input.isEmpty()) aliases.remove(label) else aliases.put(label, input)
+                    changed("searchAliases", aliases.toString())
+                }.show()
+        }.show()
+    }
+
+    private fun quickEdit() {
+        val body = column().apply { setPadding(dp(16), 0, dp(16), 0) }
+        toggle(body, "master", "Enable customization")
+        toggle(body, "enabled", "Show banner")
+        toggle(body, "highContrast", "High contrast")
+        toggle(body, "fxEnabled", "Enable effects")
+        toggle(body, "reducedMotion", "Reduce motion")
+        slider(body, "height", "Banner height")
+        slider(body, "wallpaperDim", "Background dim", "%")
+        MaterialAlertDialogBuilder(this).setTitle("Quick editing")
+            .setView(ScrollView(this).apply { addView(body) }).setPositiveButton("Close", null).show()
+    }
+
+    private fun editorTour() {
+        val steps = listOf(
+            Triple("Banner and image quality", "Full-screen crop, still images and silent video", "Banner"),
+            Triple("Cards and layout", "Density, spacing, grouping and per-category styles", "Cards"),
+            Triple("Colors", "Palette editor, contrast and appearance schedules", "Colors"),
+            Triple("Effects", "Tune particles, title shine and card edges with a live preview", "Effects")
+        )
+        fun step(index: Int) {
+            val (page, guide, heading) = steps[index]
+            MaterialAlertDialogBuilder(this).setTitle(heading).setMessage(guide).setNegativeButton("Close", null)
+                .setNeutralButton("Open") { _, _ -> showPage(page) }.setPositiveButton(if (index == steps.lastIndex) "Done" else "Next") { _, _ ->
+                    if (index < steps.lastIndex) step(index + 1)
+                }.show()
+        }
+        step(0)
+    }
+
+    private fun firstRunChecklist() {
+        worker.execute {
+            val root = runCatching {
+                val task = ProcessBuilder("su", "-c", "id -u").redirectErrorStream(true).start()
+                try { task.waitFor(5, TimeUnit.SECONDS) && task.exitValue() == 0 &&
+                    task.inputStream.bufferedReader().readLine()?.trim() == "0" }
+                finally { task.destroy() }
+            }.getOrDefault(false)
+            val probes = getSharedPreferences("diagnostics", 0)
+            val found = probes.getLong("homepage", 0) > 0 || probes.getLong("subpage", 0) > 0
+            runOnUiThread {
+                if (!isDestroyed) {
+                    val message = "Root probe · ${if (root) "UID 0 confirmed" else "no UID 0 response"}\n" +
+                        "Vector/Xposed hook · ${if (found) "Settings hook observed" else "open Settings and retry"}\n" +
+                        "API target · ${android.os.Build.VERSION.SDK_INT}"
+                    MaterialAlertDialogBuilder(this).setTitle("Device checklist").setMessage(message)
+                        .setPositiveButton("Close", null).show()
+                }
+            }
+        }
+    }
+
+    private fun showHistory() {
+        worker.execute {
+            val items = StudioArchive.entries(this)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (items.isEmpty()) { toast("Make an appearance change first"); return@runOnUiThread }
+                val dates = java.text.DateFormat.getDateTimeInstance()
+                val names = items.map { dates.format(java.util.Date(it.optLong("time"))) }.toTypedArray()
+                MaterialAlertDialogBuilder(this).setTitle("Restore appearance settings").setItems(names) { _, index ->
+                    val options = items[index].optJSONObject("appearance") ?: return@setItems
+                    MaterialAlertDialogBuilder(this).setTitle("Restore ${names[index]}?")
+                        .setMessage("Media files stay in their current state.").setNegativeButton("Cancel", null)
+                        .setPositiveButton("Restore") { _, _ -> StudioState.apply(this, options); showPage("Saved presets") }.show()
+                }.show()
+            }
+        }
+    }
+
+    private fun applyMode(presentation: Boolean) {
+        val values = JSONObject().put("preset", "Custom").put("fxEnabled", false).put("reducedMotion", true)
+            .put("fontScale", if (presentation) 145 else 85).put("showSubtitle", false)
+            .put("cardBorder", 0).put("hideSearch", presentation).put("hideAvatar", true)
+            .put("hideSummaries", true).put("showGreeting", presentation).put("enabled", presentation)
+            .put("rowHeight", if (presentation) 94 else 60)
+        StudioState.apply(this, values)
+        showPage("Live preview")
+    }
+
     private fun buildUi() {
         panels.clear()
         section("Presets") { body ->
@@ -484,6 +772,15 @@ class MainActivity : ComponentActivity() {
             body.addView(text("The before view is a stock-style sample. The after view uses your chosen images, colors and typography.", 12))
         }
         section("Homepage and greeting") { body ->
+            if (Config.snapshot(this).flag("showEditorTips")) body.addView(text("Templates support {name}, {time}, {date}, {battery}, {day} and {device}.", 13))
+            choice(body, "headerClock", "Date and clock", arrayOf("Off", "Date", "Time", "Weekday and time"))
+            toggle(body, "fixedHeader", "Keep header visible when scrolling")
+            choice(body, "quoteMode", "Quote rotation", arrayOf("Off", "Daily", "Each opening"))
+            button(body, "Edit daily quotes") { multiline("greetingQuotes", "Quotes", "One quote per line") }
+            button(body, "Import quotes from TXT") { pickQuotes.launch(arrayOf("text/plain", "*/*")) }
+            button(body, "Edit special-date greetings") { multiline("greetingEvents", "Special dates", "12-25=Happy holidays, {name}") }
+            toggle(body, "showFirstVisitGreeting", "First-visit greeting each day")
+            input(body, "firstVisitGreeting", "First-visit message")
             toggle(body, "customHomepage", "Use the scrolling custom homepage header")
             toggle(body, "showGreeting", "Show greeting")
             toggle(body, "timeGreeting", "Greeting follows time of day")
@@ -499,6 +796,10 @@ class MainActivity : ComponentActivity() {
             toggle(body, "hideScrollBar", "Hide homepage scroll bar")
         }
         section("Search and avatar") { body ->
+            slider(body, "avatarBorder", "Avatar ring thickness")
+            color(body, "avatarBorderColor", "Avatar ring color")
+            toggle(body, "avatarPulse", "Pulse on avatar tap")
+            button(body, "Edit search keyword shortcuts") { editSearchAliases() }
             button(body, "Find in Android Settings") {
                 SettingsLinks.show(this) {
                     runCatching { startActivity(Intent("android.settings.APP_SEARCH_SETTINGS").setPackage("com.android.settings")) }
@@ -515,6 +816,16 @@ class MainActivity : ComponentActivity() {
             button(body, "Remove custom avatar") { removeImage(true) }
         }
         section("Banner and image quality") { body ->
+            choice(body, "bannerStyle", "Banner source", arrayOf("Image or video", "Vector waves", "Solid color", "Gradient"))
+            color(body, "bannerStartColor", "Banner first color")
+            color(body, "bannerEndColor", "Banner second color")
+            slider(body, "waveOpacity", "Vector wave opacity", "%")
+            slider(body, "titleMask", "Device title mask", "%")
+            toggle(body, "videoEnabled", "Use looping MP4")
+            button(body, "Choose silent banner video") { pickBannerVideo.launch(arrayOf("video/mp4", "video/*")) }
+            choice(body, "bannerRotation", "Rotate images", arrayOf("Off", "Every few hours", "When device unlocks"))
+            slider(body, "rotationHours", "Rotation interval", " h")
+            button(body, "Choose up to three rotation images") { pickRotation.launch(arrayOf("image/*")) }
             button(body, "Full-screen banner preview and crop") {
                 worker.execute {
                     val bitmap = ImageTools.sample(this)
@@ -550,6 +861,9 @@ class MainActivity : ComponentActivity() {
             toggle(body, "bannerShadow", "Device name text shadow")
         }
         section("Cards and layout") { body ->
+            toggle(body, "ghostCards", "Ghost cards")
+            toggle(body, "dynamicShadow", "Tinted card shadows")
+            toggle(body, "focusOutline", "Keyboard focus outline")
             button(body, "Card style by category") { chooseCategoryStyle() }
             button(body, "Reorder homepage categories") {
                 val defaults = ItemRules.homeKeys
@@ -585,6 +899,12 @@ class MainActivity : ComponentActivity() {
             toggle(body, "hideSummaries", "Hide category summaries")
         }
         section("Icons and typography") { body ->
+            slider(body, "fontScale", "Typography scale", "%")
+            slider(body, "letterTracking", "Letter spacing", " /100 em")
+            slider(body, "lineSpacing", "Additional line height")
+            choice(body, "titleCase", "Title capitalization", arrayOf("Original", "Uppercase", "Initial capital"))
+            val textSample = EditText(this).apply { hint = "Type a font sample"; typeface = Config.snapshot(this@MainActivity).font(this@MainActivity) }
+            body.addView(textSample, LinearLayout.LayoutParams(-1, dp(54)))
             body.addView(text("Name PNG or SVG icons after category keys, for example display.png or top_level_network.svg.", 14))
             toggle(body, "customIconPack", "Use imported icon pack")
             button(body, "Import ZIP icon pack") { pickIconZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
@@ -606,6 +926,19 @@ class MainActivity : ComponentActivity() {
             toggle(body, "boldTitles", "Bold category titles")
         }
         section("Colors") { body ->
+            choosePalette(body)
+            toggle(body, "grayscale", "Monochrome colors")
+            slider(body, "warmOverlay", "Warm screen tint", "%")
+            choice(body, "paletteSchedule", "Schedule light and dark colors", arrayOf("System or fixed", "Hours", "Sunset"))
+            slider(body, "paletteStart", "Dark colors start hour", " h")
+            slider(body, "paletteEnd", "Dark colors end hour", " h")
+            button(body, "Choose sunset city") {
+                val cities = VisualExtras.cityNames
+                MaterialAlertDialogBuilder(this).setTitle("Sunset city").setItems(cities) { _, index ->
+                    StudioState.apply(this, JSONObject().put("sunsetCity", cities[index]).put("paletteSchedule", 2))
+                    showPage("Colors")
+                }.show()
+            }
             toggle(body, "highContrast", "High contrast")
             contrastStatus = text("", 14).also { body.addView(it) }
             refreshContrastStatus()
@@ -664,6 +997,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         section("Effects") { body ->
+            slider(body, "fxScroll", "Particles respond to scrolling", "%")
+            slider(body, "fxTilt", "Title shine follows device tilt", "%")
             addEffectsDemo(body)
             toggle(body, "fxEnabled", "Enable effects in Settings")
             choice(body, "fxScope", "Apply to", arrayOf("Homepage", "Homepage and subpages", "Subpages only"))
@@ -731,6 +1066,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         section("Motion and playback") { body ->
+            toggle(body, "reducedMotion", "Reduce Canvas motion")
+            toggle(body, "categoryHaptics", "Vibrate on category tap")
+            toggle(body, "transitionHaptics", "Vibrate at subpage entry")
+            toggle(body, "hapticSync", "Vibrate when the transition settles")
+            toggle(body, "interactionSound", "Play interaction click")
+            choice(body, "hapticStrength", "Haptics intensity", arrayOf("Light", "Medium", "Firm"))
             input(body, "motionExclusions", "Exclude pages from motion, e.g. wifi, bluetooth")
             choice(body, "motionCurve", "Subpage transition curve", arrayOf("Spring", "Linear", "Ease", "Bounce"))
             choice(body, "entryCurve", "Page opening curve", arrayOf("Default spring", "Linear", "Ease", "Bounce"))
@@ -773,6 +1114,19 @@ class MainActivity : ComponentActivity() {
             button(body, "Replay Settings entry") { HomeMotion.enterPage(sample, Config.snapshot(this)) }
         }
         section("Advanced") { body ->
+            button(body, "Minimalist mode") { applyMode(false) }
+            button(body, "Presentation mode") { applyMode(true) }
+            button(body, "Quick editing controls") { quickEdit() }
+            button(body, "First-time tour") { editorTour() }
+            button(body, "Most changed controls") {
+                val counts = getSharedPreferences("studio-usage", 0).all.entries
+                    .sortedByDescending { it.value as? Int ?: 0 }.take(12)
+                val detail = counts.joinToString("\n") { "${it.key.replace(Regex("([a-z])([A-Z])"), "$1 $2")} · ${it.value}" }
+                MaterialAlertDialogBuilder(this).setTitle("Local editing statistics")
+                    .setMessage(detail.ifBlank { "No changes recorded yet" }).setPositiveButton("Close", null).show()
+            }
+            toggle(body, "showEditorTips", "Show contextual tips")
+            toggle(body, "debugLayout", "Show layout bounds and tapped view IDs")
             button(body, "Pin Settings or preset shortcut") { shortcutPicker() }
             toggle(body, "master", "Enable customization")
             toggle(body, "hideEmptyRows", "Collapse empty homepage separators")
@@ -782,6 +1136,11 @@ class MainActivity : ComponentActivity() {
             restart.setOnClickListener { restartSettings(restart) }
         }
         section("About") { body ->
+            button(body, "Compatibility and performance report") { report() }
+            button(body, "Export module logs") { exportDiagnostics.launch("SettingsCanvas-Diagnostics.txt") }
+            toggle(body, "diagnosticSample", "Sample Settings performance on next opening")
+            button(body, "Check module and root") { firstRunChecklist() }
+            body.addView(text("1.9.0 · Diagnostics, greetings, banner media, palettes, accessibility and interaction controls", 15))
             body.addView(DeviceSketch(this), LinearLayout.LayoutParams(dp(110), dp(190)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
             body.addView(text("Settings Canvas ${StudioState.version(this).versionName}", 26))
             body.addView(text("""Built for Vector and Android 15 Settings.
@@ -793,6 +1152,7 @@ Changes save live. The header scrolls away with the page.""", 15))
             button(body, "Source code") { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/AxisWorker/axisworker-settings-canvas"))) }
         }
         section("Saved presets") { body ->
+            button(body, "Appearance history") { showHistory() }
             button(body, "Export ZIP with images") { exportPack.launch("SettingsCanvas-Pack.zip") }
             button(body, "Import ZIP and choose sections") { importPack.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
             button(body, "Share appearance as QR code") { showPresetQr() }
@@ -1411,7 +1771,7 @@ Changes save live. The header scrolls away with the page.""", 15))
         val b = previewConfig()
         val width = (resources.displayMetrics.widthPixels - dp(64 + b.number("margin") * 2)).coerceAtLeast(dp(120))
         val height = dp(b.number("height"))
-        val key = "${b.getLong("wallpaperVersion")}:${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}"
+        val key = "${b.getLong("wallpaperVersion")}:${b.getLong("rotationVersion")}:${RotatingBanner.slot(b)}:${b.getLong("imageVersion")}:${b.getLong("avatarVersion")}:$width:$height:${b.number("focusX")}:${b.number("focusY")}:${b.number("zoom")}:${b.number("imageQuality")}:${b.number("avatarSize")}"
         renderPreview(b)
         if (key == previewKey) return
         previewKey = key

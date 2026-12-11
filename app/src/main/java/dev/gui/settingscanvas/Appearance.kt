@@ -25,8 +25,23 @@ fun Bundle.font(c: Context): Typeface {
 }
 
 class Palette(private val c: Context, private val b: Bundle) {
-    private val light = b.flag("followSystem") && c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
-    private fun color(key: String, fallback: Int) = runCatching { Color.parseColor(b.value(key)) }.getOrDefault(fallback)
+    private val light = when (b.number("paletteSchedule")) {
+        1 -> {
+            val hour = java.time.LocalTime.now().hour
+            val a = b.number("paletteStart")
+            val z = b.number("paletteEnd")
+            val dark = if (a == z) false else if (a < z) hour in a until z else hour >= a || hour < z
+            !dark
+        }
+        2 -> VisualExtras.sunlight(b.value("sunsetCity")) ?: (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES)
+        else -> b.flag("followSystem") && c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+    }
+    private fun color(key: String, fallback: Int): Int {
+        val value = runCatching { Color.parseColor(b.value(key)) }.getOrDefault(fallback)
+        if (!b.flag("grayscale")) return value
+        val channel = ((Color.red(value) * 299 + Color.green(value) * 587 + Color.blue(value) * 114) / 1000)
+        return Color.argb(Color.alpha(value), channel, channel, channel)
+    }
     private fun system(attr: Int, fallback: Int): Int {
         val v = android.util.TypedValue()
         return if (c.theme.resolveAttribute(attr, v, true)) runCatching { if (v.resourceId != 0) c.getColor(v.resourceId) else v.data }.getOrDefault(fallback) else fallback
@@ -53,12 +68,12 @@ fun View.touchBackground(drawable: Drawable) {
     background = RippleDrawable(ColorStateList.valueOf(0x33888888), drawable, null)
 }
 
-class Waves(private val accent: Int) : Drawable() {
+class Waves(private val accent: Int, private val waveTint: Int = 0xFF4DCEFF.toInt(), private val waveOpacity: Int = 14, private val start: Int = 0xFF082660.toInt(), private val end: Int = 0xFF052354.toInt()) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
-        paint.shader = LinearGradient(0f, 0f, w, h, intArrayOf(0xFF082660.toInt(), accent, 0xFF052354.toInt()), null, Shader.TileMode.CLAMP)
+        paint.shader = LinearGradient(0f, 0f, w, h, intArrayOf(start, accent, end), null, Shader.TileMode.CLAMP)
         canvas.drawRect(bounds, paint)
         paint.shader = null
         for (i in 0..5) {
@@ -70,7 +85,7 @@ class Waves(private val accent: Int) : Drawable() {
                 cubicTo(w * 0.6f, y + h * 1.25f, w * 0.35f, y, 0f, y + h)
                 close()
             }
-            paint.color = if (i % 2 == 0) 0x224DCEFF else 0x22000040
+            paint.color = ((waveOpacity * 255 / 100) shl 24) or (if (i % 2 == 0) waveTint and 0xFFFFFF else 0x000040)
             canvas.drawPath(path, paint)
         }
     }

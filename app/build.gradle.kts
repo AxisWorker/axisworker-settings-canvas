@@ -4,10 +4,10 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "dev.gui.settingscanvas"
-        minSdk = 35
+        minSdk = 34
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.8.0"
+        versionCode = 13
+        versionName = "1.9.0"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

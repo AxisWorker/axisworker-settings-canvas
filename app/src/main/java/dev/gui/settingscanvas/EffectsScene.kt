@@ -36,6 +36,43 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private val keepClear = ArrayList<View>(40)
     private val budget = PerformanceBudget(host.context)
     private var loadTier = 0
+    private var scrollOffset: Int? = null
+    private var scrollForce = 0f
+    private var scrollPhase = 0f
+    private var tilt = 0f
+    private var tiltActive = false
+    private val sensorManager = host.context.getSystemService(android.hardware.SensorManager::class.java)
+    private val orientation = FloatArray(3)
+    private val rotation = FloatArray(9)
+    private val tiltListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            android.hardware.SensorManager.getRotationMatrixFromVector(rotation, event.values)
+            android.hardware.SensorManager.getOrientation(rotation, orientation)
+            tilt += (orientation[2].coerceIn(-1f, 1f) - tilt) * 0.18f
+        }
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+    }
+
+    fun scroll(offset: Int) {
+        val previous = scrollOffset
+        if (previous != null && previous != offset) scrollForce = ((offset - previous) / (60f * density)).coerceIn(-1f, 1f)
+        scrollOffset = offset
+    }
+
+    private fun sensors(enabled: Boolean) {
+        if (tiltActive == enabled) return
+        val manager = sensorManager ?: return
+        if (enabled) {
+            val sensor = manager.getDefaultSensor(android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR)
+                ?: manager.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR) ?: return
+            tiltActive = manager.registerListener(tiltListener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
+        } else {
+            manager.unregisterListener(tiltListener)
+            tiltActive = false
+            tilt = 0f
+        }
+    }
+
     private var touchAt = -10f
     private var touchX = 0f
     private var touchY = 0f
@@ -123,7 +160,13 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
             loadTier > 0 || config.flag("fxThirty") -> 33L
             else -> 16L
         }
-        if (lastFrame != 0L) clock += (now - lastFrame).coerceAtMost(85L) / 1000f
+        if (lastFrame != 0L) {
+            val step = (now - lastFrame).coerceAtMost(85L) / 1000f
+            clock += step
+            scrollPhase += scrollForce * step * config.number("fxScroll") / 14f
+            scrollForce *= 0.88f
+        }
+        sensors(config.number("fxTilt") > 0 && config.number("fxTitles") > 0)
         lastFrame = now
         val useAtmosphereOverlay = config.number("fxAtmosphere") != 0 && fieldSurface == null
         if (useAtmosphereOverlay != installed) {
@@ -151,7 +194,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         for ((view, ink) in headings) {
             if (view.paint.shader !== ink.shader) continue
             val phase = clock * speed() * 0.34f
-            matrix.setTranslate((phase % 1f) * ink.span, 0f)
+            matrix.setTranslate(((phase % 1f) + tilt * config.number("fxTilt") / 100f) * ink.span, 0f)
             ink.shader.setLocalMatrix(matrix)
             view.invalidate()
         }
@@ -228,7 +271,7 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
         if (!started || !eligible() || config.flag("highContrast") || style == 0 || width <= 0f || height <= 0f) return
         val color = ink("fxAtmosphereColor", 0xFFB9D8FF.toInt())
         val alpha = config.number("fxOpacity") * 255 / 100
-        val travel = clock * speed()
+        val travel = (clock + scrollPhase) * speed()
         val direction = when (config.number("fxDirection")) { 1 -> -1f; 2 -> 0f; else -> 1f }
         canvas.save()
         if (protectContent) for (view in keepClear) if (place(view, target)) canvas.clipOutRect(target)
@@ -471,6 +514,9 @@ class EffectsScene(private val host: View, private val isHome: Boolean) {
     private fun stopDrawing() {
         if (installed) { host.overlay.remove(artwork); installed = false }
         fieldSurface?.invalidateSelf()
+        sensors(false)
+        scrollOffset = null
+        scrollForce = 0f
         clearInk()
         cardEdges.keys.toList().forEach(::removeCardEdge)
         stopWatchingScroll()

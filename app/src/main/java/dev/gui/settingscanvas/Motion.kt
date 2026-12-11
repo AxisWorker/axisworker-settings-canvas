@@ -9,7 +9,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 
 object Motion {
-    fun allowed(c: Context, b: Bundle): Boolean = b.flag("motionEnabled") && ValueAnimator.areAnimatorsEnabled() && (!b.flag("respectPowerSaver") || c.getSystemService(PowerManager::class.java)?.isPowerSaveMode != true)
+    fun allowed(c: Context, b: Bundle): Boolean = b.flag("motionEnabled") && !b.flag("reducedMotion") && ValueAnimator.areAnimatorsEnabled() && (!b.flag("respectPowerSaver") || c.getSystemService(PowerManager::class.java)?.isPowerSaveMode != true)
     fun curve(style: Int): android.animation.TimeInterpolator = when (style) {
         1 -> android.view.animation.LinearInterpolator()
         2 -> android.view.animation.AccelerateDecelerateInterpolator()

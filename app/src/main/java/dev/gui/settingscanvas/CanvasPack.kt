@@ -23,14 +23,15 @@ internal object CanvasPack {
         fun close() { files.values.forEach(File::delete) }
     }
     private val assets = linkedMapOf(
+        "banner.mp4" to (Section.BANNER to "videoVersion"),
         "image.original" to (Section.BANNER to "imageVersion"), "avatar.original" to (Section.BANNER to "avatarVersion"),
         "wallpaper.original" to (Section.COLORS to "wallpaperVersion"), "custom-font.original" to (Section.ICONS to "fontVersion"),
         "category-icons.zip" to (Section.ICONS to "iconsVersion")
-    )
+    ).apply { RotatingBanner.names.forEach { put(it, Section.BANNER to "rotationVersion") } }
     private const val SETTINGS = "appearance.json"
     private const val MAX_SETTINGS = 262_144
     private const val MAX_IMAGE = 32 * 1024 * 1024
-    private const val MAX_PACK = 112 * 1024 * 1024
+    private const val MAX_PACK = 156 * 1024 * 1024
     private const val QR_PREFIX = "SC18:"
 
     fun section(key: String): Section = when {
@@ -40,7 +41,7 @@ internal object CanvasPack {
                 "adaptiveEffects", "entryCurve", "pressCurve", "particleTouch", "respectPowerSaver", "pressMotion", "pageMotion", "motionExclusions", "gestureTransitions") -> Section.EFFECTS
         key.startsWith("wallpaper") || key.endsWith("Color") && !key.startsWith("icon") ||
             key in setOf("useCustomColors", "followSystem", "highContrast") -> Section.COLORS
-        key.startsWith("banner") || key.startsWith("avatar") || key.startsWith("focus") ||
+        key.startsWith("banner") || key.startsWith("avatar") || key.startsWith("rotation") || key == "videoEnabled" || key == "waveOpacity" || key == "titleMask" || key.startsWith("focus") ||
             key in setOf("height", "radius", "margin", "dim", "zoom", "imageQuality", "enabled", "animateMedia",
                 "showBannerTitle", "hideAvatar") -> Section.BANNER
         key.startsWith("font") || key.startsWith("icon") || key in setOf("whiteIcons", "coloredIcons", "customIconPack") -> Section.ICONS
@@ -123,6 +124,7 @@ internal object CanvasPack {
 
     private fun validate(name: String, file: File) {
         when (name) {
+            "banner.mp4" -> VideoBanner.validate(file)
             "category-icons.zip" -> CategoryIcons.validate(file)
             "custom-font.original" -> require(file.length() <= 12 * 1024 * 1024 && android.graphics.Typeface.Builder(file).build() != null)
             else -> {

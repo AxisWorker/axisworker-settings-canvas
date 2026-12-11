@@ -29,7 +29,13 @@ internal object SettingsLinks {
         Link("Developer options", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "dev desenvolvedor")
     )
 
-    fun show(c: Context, nativeSearch: () -> Unit) {
+    val titles get() = links.map { it.title }.toTypedArray()
+
+    fun show(c: Context, options: android.os.Bundle = Config.snapshot(c), nativeSearch: () -> Unit) {
+        val aliases = ItemRules.json(options, "searchAliases")
+        val prefs = c.getSharedPreferences("canvas-search-history", 0)
+        fun history() = prefs.getString("terms", "").orEmpty().lineSequence().filter(String::isNotBlank).toList()
+        fun store(terms: List<String>) { prefs.edit().putString("terms", terms.take(10).joinToString("\n")).apply() }
         val query = EditText(c).apply { hint = "Find a system setting"; setSingleLine() }
         val results = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
         val body = LinearLayout(c).apply {
@@ -43,12 +49,25 @@ internal object SettingsLinks {
         fun refresh(term: String) {
             val words = term.trim().lowercase().split(Regex("\\s+"))
             results.removeAllViews()
-            links.filter { link -> words.all { it in "${link.title} ${link.search}".lowercase() } }.forEach { link ->
+            if (term.isBlank()) history().forEach { recent ->
+                val row = LinearLayout(c)
+                row.addView(android.widget.Button(c).apply {
+                    text = recent
+                    setOnClickListener { query.setText(recent); query.setSelection(recent.length) }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(android.widget.Button(c).apply {
+                    text = "×"
+                    contentDescription = "Remove $recent from history"
+                    setOnClickListener { store(history().filterNot { it == recent }); refresh("") }
+                }, LinearLayout.LayoutParams(c.dp(44), -2))
+                results.addView(row)
+            }
+            links.filter { link -> words.all { it in "${link.title} ${link.search} ${aliases.optString(link.title)}".lowercase() } }.forEach { link ->
                 results.addView(android.widget.Button(c).apply {
                     text = link.title
                     setOnClickListener {
                         runCatching { c.startActivity(Intent(link.action).setPackage("com.android.settings")) }
-                            .onSuccess { dialog.dismiss() }
+                            .onSuccess { if (term.isNotBlank()) store((listOf(term.trim().take(70)) + history()).distinct()); dialog.dismiss() }
                             .onFailure { Toast.makeText(c, "This page is unavailable on your ROM", Toast.LENGTH_SHORT).show() }
                     }
                 })
